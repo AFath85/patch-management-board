@@ -1,4 +1,5 @@
-# Patchportal: Docker-Compose-Stack für eine Debian-VM auf Proxmox.
+# Patchportal: Docker-Compose-Stack für eine AlmaLinux-VM auf Proxmox.
+# Bind-Mounts mit ":z", damit sie unter SELinux (Enforcing) lesbar sind.
 # Start:  docker compose up -d     (vorher .env anlegen, siehe docs/INSTALLATION.md)
 
 services:
@@ -12,8 +13,8 @@ services:
       PORTAL_HOSTNAME: ${PORTAL_HOSTNAME}
       ALLOWED_NETWORKS: ${ALLOWED_NETWORKS:-private_ranges}
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./certs:/certs:ro
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,z
+      - ./certs:/certs:ro,z
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -46,7 +47,7 @@ services:
       DATABASE_URL: postgresql+psycopg://patchportal:${POSTGRES_PASSWORD}@db:5432/patchportal
       SCAN_SSH_KEY_PATH: /run/secrets/scan_ssh_key
     volumes:
-      - ./secrets/scan_ed25519:/run/secrets/scan_ssh_key:ro
+      - ./secrets/scan_ed25519:/run/secrets/scan_ssh_key:ro,z
     depends_on:
       db:
         condition: service_healthy

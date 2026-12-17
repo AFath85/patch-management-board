@@ -1,7 +1,7 @@
 # Patchportal
 
 Internes Web-Portal für Inventar, Fernzugriff und Patch-/Schwachstellenmanagement der eigenen Server.
-Läuft als Docker-Compose-Stack in einer Debian-VM auf Proxmox und ist nur aus dem internen Netz erreichbar.
+Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur aus dem internen Netz erreichbar.
 
 **Installation:** siehe [docs/INSTALLATION.md](docs/INSTALLATION.md)
 
