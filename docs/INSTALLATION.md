@@ -330,7 +330,7 @@ Abschalten mit `GUAC_RECORDING_ENABLED=false`. Löschen alter Aufzeichnungen z. 
 ```bash
 cd /opt/patchportal
 git pull
-docker compose pull          # Caddy, PostgreSQL, Guacamole
+docker compose pull --ignore-buildable   # Caddy, PostgreSQL, Guacamole (das Portal-Image wird lokal gebaut)
 docker compose up -d --build # Datenbank-Migrationen laufen beim Start automatisch
 ```
 
