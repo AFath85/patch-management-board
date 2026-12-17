@@ -1,0 +1,641 @@
+"""Weboberfläche und Routen des Patchportals."""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import audit
+from .auth import (ROLE_LABEL, ROLE_LEVEL, CurrentUser, LoginRequired, client_ip, csrf_token, msal_app,
+                   require_admin, require_owner, require_reader, verify_csrf)
+from .config import settings
+from .crypto import CryptoError, build_aad, get_wrapper, seal, unseal, Sealed
+from .db import get_db
+from .guacamole import GuacamoleConfigError, build_launch_url
+from .models import (OS_FAMILIES, PRIORITIES, PROTECTION_NEEDS, AuditEvent, Credential, DailyStat, Finding, Job,
+                     PendingUpdate, ScanRun, System, User, Vulnerability)
+from .priority import rank
+
+log = logging.getLogger("portal")
+BASE = Path(__file__).parent
+
+app = FastAPI(title="Patchportal", docs_url=None, redoc_url=None, openapi_url=None)
+if not settings.secret_key or len(settings.secret_key) < 32:
+    raise RuntimeError("SECRET_KEY fehlt oder ist zu kurz (mind. 32 Zeichen).")
+app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, session_cookie="patchportal",
+                   max_age=settings.session_max_hours * 3600, same_site="lax", https_only=settings.cookie_secure)
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+templates = Jinja2Templates(directory=BASE / "templates")
+TZ = ZoneInfo(settings.timezone)
+
+
+def fmt_dt(dt: datetime | None, with_time: bool = True) -> str:
+    if not dt:
+        return "–"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(TZ).strftime("%d.%m.%Y %H:%M" if with_time else "%d.%m.%Y")
+
+
+def aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+templates.env.filters["dt"] = fmt_dt
+templates.env.filters["d"] = lambda dt: fmt_dt(dt, False)
+templates.env.filters["num"] = lambda x, n=1: "–" if x is None else f"{x:.{n}f}".replace(".", ",")
+templates.env.filters["pct"] = lambda x: "–" if x is None else f"{x * 100:.1f} %".replace(".", ",")
+templates.env.filters["fromjson"] = lambda s: json.loads(s or "{}")
+templates.env.globals.update(PRIORITIES=PRIORITIES, PROTECTION_NEEDS=PROTECTION_NEEDS, OS_FAMILIES=OS_FAMILIES,
+                             ACTION_LABELS=audit.ACTION_LABELS, ROLE_LABEL=ROLE_LABEL, auth_mode=settings.auth_mode,
+                             aware=aware)
+
+
+def render(request: Request, name: str, user: CurrentUser | None = None, status_code: int = 200, **ctx):
+    ctx.update(request=request, user=user, csrf=csrf_token(request), now=datetime.now(timezone.utc),
+               flash=request.session.pop("flash", None))
+    return templates.TemplateResponse(request, name, ctx, status_code=status_code)
+
+
+def flash(request: Request, msg: str, kind: str = "ok") -> None:
+    request.session["flash"] = {"msg": msg, "kind": kind}
+
+
+def redirect(url: str) -> RedirectResponse:
+    return RedirectResponse(url, status_code=303)
+
+
+def actor_kwargs(user: CurrentUser, request: Request) -> dict:
+    return {"actor": user.upn or user.name, "actor_oid": user.oid, "source_ip": client_ip(request)}
+
+
+@app.exception_handler(LoginRequired)
+async def _login_required(request: Request, exc: LoginRequired):
+    if request.method == "GET":
+        request.session["next"] = str(request.url.path)
+    return redirect("/login")
+
+
+@app.exception_handler(HTTPException)
+async def _http_error(request: Request, exc: HTTPException):
+    return render(request, "error.html", status_code=exc.status_code, code=exc.status_code, detail=exc.detail)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    resp.headers.setdefault("Content-Security-Policy",
+                            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+                            "frame-ancestors 'none'; form-action 'self' https://login.microsoftonline.com")
+    resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+@app.get("/healthz", response_class=PlainTextResponse)
+def healthz():
+    return "ok"
+
+
+# ---------------- Anmeldung ----------------
+
+def _establish_session(request: Request, db: Session, oid: str, name: str, upn: str, roles: list[str]) -> None:
+    user = db.execute(select(User).where(User.oid == oid)).scalar()
+    if user is None:
+        user = User(oid=oid)
+        db.add(user)
+    user.display_name, user.upn, user.roles = name, upn, ",".join(roles)
+    user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    now = int(time.time())
+    nxt = request.session.get("next", "/")
+    request.session.clear()
+    request.session.update(uid=user.id, oid=oid, name=name, upn=upn, roles=roles, login_at=now, seen_at=now,
+                           next=nxt)
+    audit.log_event(db, "auth.login", actor=upn or name, actor_oid=oid, source_ip=client_ip(request),
+                    details={"rollen": roles})
+
+
+@app.get("/login")
+def login(request: Request):
+    if settings.auth_mode == "dev":
+        return render(request, "login_dev.html")
+    flow = msal_app().initiate_auth_code_flow(scopes=[], redirect_uri=settings.redirect_uri)
+    request.session["flow"] = flow
+    return RedirectResponse(flow["auth_uri"], status_code=302)
+
+
+@app.post("/login/dev")
+def login_dev(request: Request, name: str = Form(...), role: str = Form(...), db: Session = Depends(get_db),
+              _=Depends(verify_csrf)):
+    if settings.auth_mode != "dev":
+        raise HTTPException(404)
+    if role not in ROLE_LEVEL:
+        raise HTTPException(400, "Unbekannte Rolle")
+    _establish_session(request, db, oid=f"dev-{name.lower()}", name=name, upn=f"{name.lower()}@dev.local",
+                       roles=[role])
+    return redirect(request.session.pop("next", "/") or "/")
+
+
+@app.get("/auth/callback")
+def auth_callback(request: Request, db: Session = Depends(get_db)):
+    if settings.auth_mode != "entra":
+        raise HTTPException(404)
+    flow = request.session.pop("flow", None)
+    if not flow:
+        return redirect("/login")
+    try:
+        result = msal_app().acquire_token_by_auth_code_flow(flow, dict(request.query_params))
+    except ValueError:
+        return redirect("/login")
+    if "error" in result:
+        raise HTTPException(401, f"Anmeldung fehlgeschlagen: {result.get('error_description', result['error'])}")
+    claims = result.get("id_token_claims", {})
+    if claims.get("tid") != settings.entra_tenant_id:
+        raise HTTPException(401, "Falscher Mandant.")
+    roles = [r for r in claims.get("roles", []) if r in ROLE_LEVEL]
+    oid, name = claims.get("oid", ""), claims.get("name", "")
+    upn = claims.get("preferred_username", "")
+    if not roles:
+        audit.log_event(db, "auth.denied", actor=upn, actor_oid=oid, source_ip=client_ip(request),
+                        details={"grund": "keine Portal-Rolle zugewiesen"})
+        raise HTTPException(403, "Ihrem Konto ist keine Portal-Rolle zugewiesen. Bitte an die IT wenden.")
+    _establish_session(request, db, oid=oid, name=name, upn=upn, roles=roles)
+    return redirect(request.session.pop("next", "/") or "/")
+
+
+@app.post("/logout")
+def logout(request: Request, db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    if request.session.get("uid"):
+        audit.log_event(db, "auth.logout", actor=request.session.get("upn", ""),
+                        actor_oid=request.session.get("oid", ""), source_ip=client_ip(request))
+    request.session.clear()
+    if settings.auth_mode == "entra":
+        return redirect(f"{settings.entra_authority}/oauth2/v2.0/logout?post_logout_redirect_uri="
+                        f"{settings.public_base_url}/abgemeldet")
+    return redirect("/abgemeldet")
+
+
+@app.get("/abgemeldet", response_class=HTMLResponse)
+def logged_out(request: Request):
+    return render(request, "logged_out.html")
+
+
+# ---------------- Dashboard ----------------
+
+@app.get("/")
+def dashboard(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    open_q = select(Finding).where(Finding.resolved_at.is_(None))
+    counts = dict(db.execute(select(Finding.priority, func.count()).where(Finding.resolved_at.is_(None))
+                             .group_by(Finding.priority)).all())
+    overdue = db.execute(select(func.count()).select_from(Finding).where(
+        Finding.resolved_at.is_(None), Finding.due_at < now)).scalar() or 0
+    systems = list(db.execute(select(System).order_by(System.name)).scalars())
+    reboot = [s for s in systems if s.reboot_required]
+    failed = [s for s in systems if s.scan_enabled and s.last_scan_status == "fehler"]
+    # Top-CVEs
+    rows = db.execute(select(Vulnerability, func.count(func.distinct(Finding.system_id)), func.min(Finding.priority))
+                      .join(Finding, Finding.cve_id == Vulnerability.cve_id)
+                      .where(Finding.resolved_at.is_(None)).group_by(Vulnerability.cve_id)).all()
+    prio_of = {}
+    for f in db.execute(open_q).scalars():
+        prio_of[f.cve_id] = min(prio_of.get(f.cve_id, "niedrig"), f.priority, key=rank)
+    top = sorted(rows, key=lambda r: (rank(prio_of.get(r[0].cve_id, "niedrig")), not r[0].kev, -(r[0].epss or 0),
+                                      -(r[0].cvss_score or 0)))[:15]
+    top = [(v, n, prio_of.get(v.cve_id, "niedrig")) for v, n, _ in top]
+    # Verlauf 90 Tage
+    since = (now - timedelta(days=90)).date()
+    history = list(db.execute(select(DailyStat).where(DailyStat.day >= since).order_by(DailyStat.day)).scalars())
+    last_run = db.execute(select(ScanRun).order_by(ScanRun.id.desc()).limit(1)).scalar()
+    sys_counts = {}
+    for sid, prio, n in db.execute(select(Finding.system_id, Finding.priority, func.count())
+                                   .where(Finding.resolved_at.is_(None)).group_by(Finding.system_id, Finding.priority)):
+        sys_counts.setdefault(sid, {})[prio] = n
+    return render(request, "dashboard.html", user, counts=counts, overdue=overdue, systems=systems, reboot=reboot,
+                  failed=failed, top=top, chart=build_chart(history), history=history, last_run=last_run,
+                  sys_counts=sys_counts)
+
+
+CHART_COLORS = {"kritisch": "#dc3c3d", "hoch": "#f18a59", "mittel": "#d99a0b", "niedrig": "#8a8a8a"}
+
+
+def build_chart(history: list[DailyStat]) -> dict | None:
+    """Liniendiagramm der offenen Findings je Priorität (serverseitig als SVG-Geometrie)."""
+    if len(history) < 2:
+        return None
+    w, h, pl, pr, pt, pb = 1100, 260, 40, 100, 12, 28
+    maxv = max(max(d.kritisch, d.hoch, d.mittel, d.niedrig) for d in history) or 1
+    step = 10 ** max(0, len(str(maxv)) - 1)
+    maxv = ((maxv // step) + 1) * step
+    n = len(history)
+
+    def x(i): return pl + (w - pl - pr) * i / (n - 1)
+    def y(v): return pt + (h - pt - pb) * (1 - v / maxv)
+
+    series = []
+    for p in PRIORITIES:
+        vals = [getattr(d, p) for d in history]
+        pts = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(vals))
+        series.append({"name": p, "color": CHART_COLORS[p], "points": pts, "last": vals[-1],
+                       "lx": x(n - 1) + 8, "ly": y(vals[-1]),
+                       "dots": [{"x": x(i), "y": y(v), "v": v, "d": history[i].day.strftime("%d.%m.%Y")}
+                                for i, v in enumerate(vals)]})
+    # Beschriftungen am Linienende entzerren
+    placed = sorted(series, key=lambda s: s["ly"])
+    for i in range(1, len(placed)):
+        if placed[i]["ly"] - placed[i - 1]["ly"] < 13:
+            placed[i]["ly"] = placed[i - 1]["ly"] + 13
+    ticks = [{"v": maxv * k // 4, "y": y(maxv * k / 4)} for k in range(5)]
+    xlabels = [{"x": x(i), "t": history[i].day.strftime("%d.%m.")} for i in sorted({0, n // 2, n - 1})]
+    return {"w": w, "h": h, "series": series, "ticks": ticks, "xlabels": xlabels, "pl": pl, "pr": pr,
+            "base": y(0)}
+
+
+# ---------------- Systeme ----------------
+
+@app.get("/systems")
+def systems_list(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db)):
+    systems = list(db.execute(select(System).order_by(System.name)).scalars())
+    sys_counts = {}
+    for sid, prio, n in db.execute(select(Finding.system_id, Finding.priority, func.count())
+                                   .where(Finding.resolved_at.is_(None)).group_by(Finding.system_id, Finding.priority)):
+        sys_counts.setdefault(sid, {})[prio] = n
+    upd = dict(db.execute(select(PendingUpdate.system_id, func.count()).group_by(PendingUpdate.system_id)).all())
+    return render(request, "systems.html", user, systems=systems, sys_counts=sys_counts, upd=upd)
+
+
+def _system_from_form(s: System, form) -> dict:
+    changes = {}
+
+    def setf(attr, val):
+        old = getattr(s, attr)
+        if old != val:
+            changes[attr] = {"alt": old, "neu": val}
+            setattr(s, attr, val)
+
+    name = (form.get("name") or "").strip()
+    address = (form.get("address") or "").strip()
+    if not name or not address:
+        raise HTTPException(400, "Name und Adresse sind Pflichtfelder.")
+    os_family = form.get("os_family", "linux")
+    prot = form.get("protection_need", "normal")
+    if os_family not in OS_FAMILIES or prot not in PROTECTION_NEEDS:
+        raise HTTPException(400, "Ungültige Auswahl.")
+    try:
+        ssh_port, rdp_port = int(form.get("ssh_port") or 22), int(form.get("rdp_port") or 3389)
+    except ValueError:
+        raise HTTPException(400, "Ports müssen Zahlen sein.")
+    setf("name", name[:120])
+    setf("address", address[:255])
+    setf("os_family", os_family)
+    setf("ssh_enabled", form.get("ssh_enabled") == "on")
+    setf("ssh_port", ssh_port)
+    setf("rdp_enabled", form.get("rdp_enabled") == "on")
+    setf("rdp_port", rdp_port)
+    setf("scan_enabled", form.get("scan_enabled") == "on")
+    setf("internet_exposed", form.get("internet_exposed") == "on")
+    setf("protection_need", prot)
+    setf("owner_contact", (form.get("owner_contact") or "").strip()[:255])
+    setf("notes", (form.get("notes") or "").strip())
+    return changes
+
+
+@app.get("/systems/new")
+def system_new(request: Request, user: CurrentUser = Depends(require_owner)):
+    return render(request, "system_form.html", user, s=System(ssh_enabled=True, ssh_port=22, rdp_port=3389,
+                                                              scan_enabled=True, os_family="linux",
+                                                              protection_need="normal"), is_new=True)
+
+
+@app.post("/systems/new")
+async def system_create(request: Request, user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db),
+                        _=Depends(verify_csrf)):
+    form = await request.form()
+    s = System()
+    changes = _system_from_form(s, form)
+    db.add(s)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, "Ein System mit diesem Namen existiert bereits.")
+    audit.log_event(db, "system.create", system=s, details={k: v["neu"] for k, v in changes.items()},
+                    **actor_kwargs(user, request))
+    flash(request, f"System {s.name} angelegt.")
+    return redirect(f"/systems/{s.id}")
+
+
+def _get_system(db: Session, system_id: int) -> System:
+    s = db.get(System, system_id)
+    if not s:
+        raise HTTPException(404, "System nicht gefunden.")
+    return s
+
+
+@app.get("/systems/{system_id}")
+def system_detail(system_id: int, request: Request, user: CurrentUser = Depends(require_reader),
+                  db: Session = Depends(get_db), show: str = "offen"):
+    s = _get_system(db, system_id)
+    fq = select(Finding).where(Finding.system_id == s.id)
+    fq = fq.where(Finding.resolved_at.is_(None)) if show == "offen" else fq.where(Finding.resolved_at.is_not(None))
+    findings = sorted(db.execute(fq).scalars(), key=lambda f: (rank(f.priority),
+                      aware(f.due_at) or datetime.max.replace(tzinfo=timezone.utc), f.cve_id))
+    updates = list(db.execute(select(PendingUpdate).where(PendingUpdate.system_id == s.id)
+                              .order_by(PendingUpdate.is_security.desc(), PendingUpdate.package)).scalars())
+    creds = list(db.execute(select(Credential).where(Credential.system_id == s.id, Credential.user_id == user.id))
+                 .scalars())
+    events = list(db.execute(select(AuditEvent).where(AuditEvent.system_id == s.id)
+                             .order_by(AuditEvent.id.desc()).limit(50)).scalars())
+    jobs = list(db.execute(select(Job).where(Job.system_id == s.id).order_by(Job.id.desc()).limit(5)).scalars())
+    return render(request, "system_detail.html", user, s=s, findings=findings, updates=updates,
+                  creds={c.protocol: c for c in creds}, events=events, jobs=jobs, show=show)
+
+
+@app.get("/systems/{system_id}/edit")
+def system_edit(system_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                db: Session = Depends(get_db)):
+    return render(request, "system_form.html", user, s=_get_system(db, system_id), is_new=False)
+
+
+@app.post("/systems/{system_id}/edit")
+async def system_update(system_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                        db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    form = await request.form()
+    old_address = s.address
+    changes = _system_from_form(s, form)
+    if s.address != old_address:
+        s.ssh_host_key_fingerprint = ""  # neue Adresse: Hostschlüssel neu lernen
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, "Ein System mit diesem Namen existiert bereits.")
+    if changes:
+        audit.log_event(db, "system.update", system=s, details=changes, **actor_kwargs(user, request))
+    else:
+        db.commit()
+    flash(request, "Änderungen gespeichert.")
+    return redirect(f"/systems/{s.id}")
+
+
+@app.post("/systems/{system_id}/delete")
+def system_delete(system_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                  db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    name, sid = s.name, s.id
+    db.delete(s)
+    db.flush()
+    audit.log_event(db, "system.delete", system_id=sid, system_name=name, details={"name": name},
+                    **actor_kwargs(user, request))
+    flash(request, f"System {name} gelöscht.")
+    return redirect("/systems")
+
+
+@app.post("/systems/{system_id}/hostkey-reset")
+def hostkey_reset(system_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                  db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    old = s.ssh_host_key_fingerprint
+    s.ssh_host_key_fingerprint = ""
+    audit.log_event(db, "hostkey.reset", system=s, details={"alt": old}, **actor_kwargs(user, request))
+    flash(request, "Hostschlüssel zurückgesetzt. Der nächste Scan lernt ihn neu.")
+    return redirect(f"/systems/{s.id}")
+
+
+@app.post("/systems/{system_id}/scan")
+def system_scan(system_id: int, request: Request, user: CurrentUser = Depends(require_admin),
+                db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    job = Job(kind="scan_system", system_id=s.id, requested_by=user.upn or user.name)
+    db.add(job)
+    db.flush()
+    audit.log_event(db, "job.queue", system=s, details={"auftrag": job.id, "art": "scan_system"},
+                    **actor_kwargs(user, request))
+    flash(request, "Scan eingereiht. Das Ergebnis erscheint in ein bis zwei Minuten.")
+    return redirect(f"/systems/{s.id}")
+
+
+@app.post("/systems/{system_id}/note")
+def system_note(system_id: int, request: Request, text: str = Form(...), user: CurrentUser = Depends(require_admin),
+                db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    text = text.strip()
+    if not text:
+        raise HTTPException(400, "Der Vermerk ist leer.")
+    audit.log_event(db, "note", system=s, details={"text": text[:4000]}, **actor_kwargs(user, request))
+    flash(request, "Vermerk gespeichert.")
+    return redirect(f"/systems/{s.id}#verlauf")
+
+
+# ---------------- Zugangsdaten ----------------
+
+@app.post("/systems/{system_id}/credentials")
+async def credential_save(system_id: int, request: Request, user: CurrentUser = Depends(require_admin),
+                          db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    form = await request.form()
+    protocol = form.get("protocol", "")
+    if protocol not in ("ssh", "rdp"):
+        raise HTTPException(400, "Ungültiges Protokoll.")
+    username = (form.get("username") or "").strip()
+    password = form.get("password") or ""
+    private_key = (form.get("private_key") or "").strip()
+    passphrase = form.get("passphrase") or ""
+    domain = (form.get("domain") or "").strip()
+    if not username or not (password or private_key):
+        raise HTTPException(400, "Benutzername und Passwort oder SSH-Schlüssel sind erforderlich.")
+    if private_key and protocol != "ssh":
+        raise HTTPException(400, "SSH-Schlüssel nur für SSH.")
+    secret = {"private_key": private_key, "passphrase": passphrase} if private_key else {"password": password}
+    aad = build_aad(user.oid, s.id, protocol)
+    try:
+        sealed = seal(get_wrapper(), secret, aad)
+    except CryptoError as exc:
+        raise HTTPException(500, str(exc))
+    cred = db.execute(select(Credential).where(Credential.user_id == user.id, Credential.system_id == s.id,
+                                               Credential.protocol == protocol)).scalar()
+    if cred is None:
+        cred = Credential(user_id=user.id, system_id=s.id, protocol=protocol)
+        db.add(cred)
+    cred.username, cred.domain = username[:255], domain[:255]
+    cred.secret_type = "ssh_key" if private_key else "password"
+    cred.ciphertext, cred.nonce, cred.wrapped_key, cred.key_id = (sealed.ciphertext, sealed.nonce,
+                                                                  sealed.wrapped_key, sealed.key_id)
+    db.flush()
+    audit.log_event(db, "credential.save", system=s, details={"protokoll": protocol, "benutzer": username,
+                                                              "art": cred.secret_type}, **actor_kwargs(user, request))
+    flash(request, f"Zugangsdaten für {protocol.upper()} gespeichert.")
+    return redirect(f"/systems/{s.id}")
+
+
+@app.post("/systems/{system_id}/credentials/{protocol}/delete")
+def credential_delete(system_id: int, protocol: str, request: Request, user: CurrentUser = Depends(require_admin),
+                      db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    cred = db.execute(select(Credential).where(Credential.user_id == user.id, Credential.system_id == s.id,
+                                               Credential.protocol == protocol)).scalar()
+    if cred:
+        db.delete(cred)
+        db.flush()
+        audit.log_event(db, "credential.delete", system=s, details={"protokoll": protocol},
+                        **actor_kwargs(user, request))
+    flash(request, "Zugangsdaten gelöscht.")
+    return redirect(f"/systems/{s.id}")
+
+
+@app.post("/systems/{system_id}/connect/{protocol}")
+def connect(system_id: int, protocol: str, request: Request, user: CurrentUser = Depends(require_admin),
+            db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    if protocol not in ("ssh", "rdp") or not getattr(s, f"{protocol}_enabled"):
+        raise HTTPException(400, f"{protocol.upper()} ist für dieses System nicht freigeschaltet.")
+    cred = db.execute(select(Credential).where(Credential.user_id == user.id, Credential.system_id == s.id,
+                                               Credential.protocol == protocol)).scalar()
+    if not cred:
+        raise HTTPException(400, "Bitte zuerst eigene Zugangsdaten für dieses System hinterlegen.")
+    aad = build_aad(user.oid, s.id, protocol)
+    try:
+        secret = unseal(get_wrapper(), Sealed(cred.ciphertext, cred.nonce, cred.wrapped_key, cred.key_id), aad)
+        audit.log_event(db, "credential.decrypt", system=s, commit=False, details={"protokoll": protocol},
+                        **actor_kwargs(user, request))
+        url = build_launch_url(s, protocol, cred.username, secret, cred.domain, user.upn or user.name)
+    except (CryptoError, GuacamoleConfigError) as exc:
+        db.rollback()
+        raise HTTPException(500, str(exc))
+    audit.log_event(db, "session.start", system=s, details={
+        "protokoll": protocol, "zielbenutzer": cred.username,
+        "aufzeichnung": settings.guac_recording_enabled}, **actor_kwargs(user, request))
+    return redirect(url)
+
+
+# ---------------- Findings / CVEs ----------------
+
+@app.get("/findings")
+def findings_list(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db),
+                  priority: str = "", system: int | None = None, status: str = "offen", q: str = "",
+                  kev: str = ""):
+    stmt = select(Finding, Vulnerability, System).join(Vulnerability).join(System)
+    if status == "offen":
+        stmt = stmt.where(Finding.resolved_at.is_(None))
+    elif status == "behoben":
+        stmt = stmt.where(Finding.resolved_at.is_not(None))
+    elif status == "ueberfaellig":
+        stmt = stmt.where(Finding.resolved_at.is_(None), Finding.due_at < datetime.now(timezone.utc))
+    if priority in PRIORITIES:
+        stmt = stmt.where(Finding.priority == priority)
+    if system:
+        stmt = stmt.where(Finding.system_id == system)
+    if kev == "1":
+        stmt = stmt.where(Vulnerability.kev.is_(True))
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Finding.cve_id.ilike(like), Finding.package.ilike(like)))
+    rows = sorted(db.execute(stmt.limit(2000)).all(),
+                  key=lambda r: (rank(r[0].priority), not r[1].kev, -(r[1].epss or 0), r[2].name))
+    systems = list(db.execute(select(System).order_by(System.name)).scalars())
+    return render(request, "findings.html", user, rows=rows, systems=systems,
+                  f={"priority": priority, "system": system, "status": status, "q": q, "kev": kev})
+
+
+@app.get("/cves/{cve_id}")
+def cve_detail(cve_id: str, request: Request, user: CurrentUser = Depends(require_reader),
+               db: Session = Depends(get_db)):
+    v = db.get(Vulnerability, cve_id)
+    if not v:
+        raise HTTPException(404, "CVE nicht bekannt.")
+    rows = db.execute(select(Finding, System).join(System).where(Finding.cve_id == cve_id)
+                      .order_by(Finding.resolved_at.is_not(None), System.name)).all()
+    return render(request, "cve.html", user, v=v, rows=rows)
+
+
+# ---------------- Audit ----------------
+
+def _audit_query(system: int | None, action: str, actor: str, days: int):
+    stmt = select(AuditEvent)
+    if system:
+        stmt = stmt.where(AuditEvent.system_id == system)
+    if action:
+        stmt = stmt.where(AuditEvent.action == action)
+    if actor:
+        stmt = stmt.where(AuditEvent.actor.ilike(f"%{actor}%"))
+    if days:
+        stmt = stmt.where(AuditEvent.ts >= datetime.now(timezone.utc) - timedelta(days=days))
+    return stmt.order_by(AuditEvent.id.desc())
+
+
+@app.get("/audit")
+def audit_list(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db),
+               system: int | None = None, action: str = "", actor: str = "", days: int = 30):
+    events = list(db.execute(_audit_query(system, action, actor, days).limit(500)).scalars())
+    systems = list(db.execute(select(System).order_by(System.name)).scalars())
+    return render(request, "audit.html", user, events=events, systems=systems,
+                  f={"system": system, "action": action, "actor": actor, "days": days})
+
+
+@app.get("/audit/export.csv")
+def audit_export(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db),
+                 system: int | None = None, action: str = "", actor: str = "", days: int = 365):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["id", "zeit", "benutzer", "quell_ip", "system", "aktion", "details", "hash", "vorheriger_hash"])
+    for ev in db.execute(_audit_query(system, action, actor, days)).scalars():
+        w.writerow([ev.id, fmt_dt(ev.ts), ev.actor, ev.source_ip, ev.system_name, ev.action, ev.details, ev.hash,
+                    ev.prev_hash])
+    data = "\ufeff" + buf.getvalue()
+    fname = f"audit-{datetime.now(TZ).strftime('%Y%m%d-%H%M')}.csv"
+    return StreamingResponse(iter([data]), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.post("/audit/verify")
+def audit_verify(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db),
+                 _=Depends(verify_csrf)):
+    ok, n, bad = audit.verify_chain(db)
+    if ok:
+        flash(request, f"Hash-Kette geprüft: {n} Einträge, keine Manipulation erkannt.")
+    else:
+        flash(request, f"Hash-Kette unterbrochen bei Eintrag {bad}. Bitte sofort prüfen!", "error")
+    return redirect("/audit")
+
+
+# ---------------- Scans / Aufträge ----------------
+
+@app.get("/scans")
+def scans(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db)):
+    runs = list(db.execute(select(ScanRun).order_by(ScanRun.id.desc()).limit(30)).scalars())
+    jobs = list(db.execute(select(Job).order_by(Job.id.desc()).limit(30)).scalars())
+    return render(request, "scans.html", user, runs=runs, jobs=jobs, scan_cron=settings.scan_cron,
+                  kev_cron=settings.kev_check_cron, mail_mode=settings.mail_mode, mail_to=settings.mail_to)
+
+
+@app.post("/scans/run")
+def scans_run(request: Request, kind: str = Form(...), user: CurrentUser = Depends(require_admin),
+              db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    if kind not in ("scan_all", "send_report", "kev_check"):
+        raise HTTPException(400, "Unbekannter Auftrag.")
+    job = Job(kind=kind, requested_by=user.upn or user.name)
+    db.add(job)
+    db.flush()
+    audit.log_event(db, "job.queue", details={"auftrag": job.id, "art": kind}, **actor_kwargs(user, request))
+    flash(request, "Auftrag eingereiht.")
+    return redirect("/scans")

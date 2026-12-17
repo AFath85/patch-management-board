@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "_macros.html" import scanstatus, counts as cnts %}
+{% block title %}Systeme{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Systeme</h1>
+  {% if user.is_owner %}<a class="btn primary" href="/systems/new">System anlegen</a>{% endif %}
+</div>
+<table class="tbl">
+  <thead><tr><th>Name</th><th>Adresse</th><th>Betriebssystem</th><th>Schutzbedarf</th><th class="num">Updates</th><th>Offene Findings</th><th>Letzter Scan</th></tr></thead>
+  <tbody>
+  {% for s in systems %}
+  <tr>
+    <td><a href="/systems/{{ s.id }}">{{ s.name }}</a>
+      {% if s.internet_exposed %}<span class="badge">Internet</span>{% endif %}
+      {% if s.reboot_required %}<span class="badge">Neustart</span>{% endif %}</td>
+    <td class="mono">{{ s.address }}</td>
+    <td>{{ s.os_name or s.os_family }}</td>
+    <td>{{ s.protection_need|replace('_', ' ') }}</td>
+    <td class="num">{{ upd.get(s.id, 0) }}</td>
+    <td>{{ cnts(sys_counts.get(s.id)) }}</td>
+    <td>{{ scanstatus(s) }} <span class="muted small">{{ s.last_scan_at|dt }}</span></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7" class="muted">Noch keine Systeme angelegt.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

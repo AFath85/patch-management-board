@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, kevbadge, due %}
+{% block title %}Findings{% endblock %}
+{% block content %}
+<h1>Findings</h1>
+<form method="get" class="filters">
+  <select name="status">
+    {% for v, l in [('offen','offen'),('ueberfaellig','überfällig'),('behoben','behoben'),('alle','alle')] %}<option value="{{ v }}" {{ 'selected' if f.status == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="priority"><option value="">alle Prioritäten</option>{% for p in PRIORITIES %}<option value="{{ p }}" {{ 'selected' if f.priority == p }}>{{ p|capitalize }}</option>{% endfor %}</select>
+  <select name="system"><option value="">alle Systeme</option>{% for s in systems %}<option value="{{ s.id }}" {{ 'selected' if f.system == s.id }}>{{ s.name }}</option>{% endfor %}</select>
+  <label class="check"><input type="checkbox" name="kev" value="1" {{ 'checked' if f.kev == '1' }}> nur KEV</label>
+  <input name="q" value="{{ f.q }}" placeholder="CVE oder Paket">
+  <button class="btn">Filtern</button>
+</form>
+<p class="muted">{{ rows|length }} Einträge</p>
+<table class="tbl">
+  <thead><tr><th>CVE</th><th>Priorität</th><th>System</th><th>Paket</th><th>Behoben in</th><th class="num">CVSS</th><th class="num">EPSS</th><th>Seit</th><th>Frist</th></tr></thead>
+  <tbody>
+  {% for fi, v, s in rows %}
+    <tr>
+      <td><a href="/cves/{{ v.cve_id }}">{{ v.cve_id }}</a> {{ kevbadge(v) }}</td>
+      <td>{{ prio(fi.priority) }}</td>
+      <td><a href="/systems/{{ s.id }}">{{ s.name }}</a></td>
+      <td class="mono">{{ fi.package }}</td>
+      <td class="mono small">{{ fi.fixed_version }}</td>
+      <td class="num">{{ v.cvss_score|num }}</td>
+      <td class="num">{{ v.epss|pct }}</td>
+      <td>{{ fi.first_seen|d }}</td>
+      <td>{% if fi.resolved_at %}behoben {{ fi.resolved_at|d }}{% else %}{{ due(fi, now) }}{% endif %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="9" class="muted">Keine Findings für diese Auswahl.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

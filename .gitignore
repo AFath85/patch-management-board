@@ -1,0 +1,10 @@
+.env
+secrets/*
+!secrets/.gitkeep
+certs/*
+!certs/.gitkeep
+__pycache__/
+*.pyc
+.venv/
+tests/.test.db
+.pytest_cache/

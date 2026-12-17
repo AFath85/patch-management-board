@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, kevbadge, scanstatus, counts as cnts %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+<p class="muted">Letzter Scan-Lauf:
+  {% if last_run %}{{ last_run.started_at|dt }} · {{ last_run.status }} · {{ last_run.systems_ok }} ok, {{ last_run.systems_failed }} Fehler
+  {% else %}noch keiner{% endif %}</p>
+
+<section class="tiles">
+  {% for p in PRIORITIES %}
+  <a class="tile" href="/findings?priority={{ p }}">
+    <div class="tile-label">{{ prio(p) }}</div>
+    <div class="tile-value">{{ counts.get(p, 0) }}</div>
+    <div class="tile-sub muted">offene Findings</div>
+  </a>
+  {% endfor %}
+  <a class="tile" href="/findings?status=ueberfaellig">
+    <div class="tile-label">Überfällig</div>
+    <div class="tile-value">{{ overdue }}</div>
+    <div class="tile-sub muted">Frist überschritten</div>
+  </a>
+  <div class="tile">
+    <div class="tile-label">Neustart nötig</div>
+    <div class="tile-value">{{ reboot|length }}</div>
+    <div class="tile-sub muted">{{ reboot|map(attribute='name')|join(', ') or 'keine Systeme' }}</div>
+  </div>
+  <div class="tile">
+    <div class="tile-label">Nicht gescannt</div>
+    <div class="tile-value">{{ failed|length }}</div>
+    <div class="tile-sub muted">{{ failed|map(attribute='name')|join(', ') or 'alle erreichbar' }}</div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Offene Findings, letzte 90 Tage</h2>
+  {% if chart %}
+  <div class="legend">
+    {% for s in chart.series %}<span class="legend-item"><span class="swatch prio-{{ s.name }}"></span>{{ s.name|capitalize }}</span>{% endfor %}
+  </div>
+  <svg class="chart" viewBox="0 0 {{ chart.w }} {{ chart.h }}" role="img" aria-label="Verlauf der offenen Findings je Priorität">
+    {% for t in chart.ticks %}
+      <line x1="{{ chart.pl }}" x2="{{ chart.w - chart.pr }}" y1="{{ t.y }}" y2="{{ t.y }}" class="grid {{ 'axis' if loop.first }}"/>
+      <text x="{{ chart.pl - 6 }}" y="{{ t.y + 4 }}" text-anchor="end" class="tick">{{ t.v|int }}</text>
+    {% endfor %}
+    {% for xl in chart.xlabels %}
+      <text x="{{ xl.x }}" y="{{ chart.h - 8 }}" text-anchor="middle" class="tick">{{ xl.t }}</text>
+    {% endfor %}
+    {% for s in chart.series %}
+      <polyline points="{{ s.points }}" fill="none" stroke="{{ s.color }}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <text x="{{ s.lx }}" y="{{ s.ly + 4 }}" class="dlabel">{{ s.name|capitalize }} {{ s.last }}</text>
+      {% for d in s.dots %}
+        <circle cx="{{ d.x }}" cy="{{ d.y }}" r="6" class="hit"><title>{{ d.d }}: {{ d.v }} {{ s.name }}</title></circle>
+      {% endfor %}
+    {% endfor %}
+  </svg>
+  <details><summary>Als Tabelle</summary>
+    <table class="tbl small"><thead><tr><th>Tag</th>{% for p in PRIORITIES %}<th>{{ p|capitalize }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for d in history|reverse %}<tr><td>{{ d.day.strftime('%d.%m.%Y') }}</td><td>{{ d.kritisch }}</td><td>{{ d.hoch }}</td><td>{{ d.mittel }}</td><td>{{ d.niedrig }}</td></tr>{% endfor %}</tbody></table>
+  </details>
+  {% else %}
+  <p class="muted">Der Verlauf erscheint ab dem zweiten Scan-Tag.</p>
+  {% endif %}
+</section>
+
+<div class="cols">
+<section class="card">
+  <h2>Top-CVEs</h2>
+  {% if top %}
+  <table class="tbl">
+    <thead><tr><th>CVE</th><th>Priorität</th><th class="num">CVSS</th><th class="num">EPSS</th><th class="num">Systeme</th></tr></thead>
+    <tbody>
+    {% for v, n, p in top %}
+      <tr>
+        <td><a href="/cves/{{ v.cve_id }}">{{ v.cve_id }}</a> {{ kevbadge(v) }}</td>
+        <td>{{ prio(p) }}</td>
+        <td class="num">{{ v.cvss_score|num }}</td>
+        <td class="num">{{ v.epss|pct }}</td>
+        <td class="num">{{ n }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">Keine offenen Findings.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Systeme</h2>
+  <table class="tbl">
+    <thead><tr><th>System</th><th>Findings</th><th>Scan</th></tr></thead>
+    <tbody>
+    {% for s in systems %}
+      <tr><td><a href="/systems/{{ s.id }}">{{ s.name }}</a>{% if s.reboot_required %} <span class="badge">Neustart</span>{% endif %}</td>
+          <td>{{ cnts(sys_counts.get(s.id)) }}</td><td>{{ scanstatus(s) }}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">Noch keine Systeme. {% if user.is_owner %}<a href="/systems/new">System anlegen</a>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+</div>
+{% endblock %}

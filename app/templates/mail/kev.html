@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"></head>
+<body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1b1b1b">
+<h2 style="color:#b42318;margin:0 0 8px">Aktiv ausgenutzte Schwachstelle auf eigenen Systemen</h2>
+<p>Die CISA hat folgende CVEs neu in den Katalog aktiv ausgenutzter Schwachstellen (KEV) aufgenommen. Sie betreffen Systeme im Inventar und haben jetzt die Priorität <strong>kritisch</strong>.</p>
+<table cellpadding="5" style="border-collapse:collapse;width:100%">
+<tr style="background:#f3f3f3;text-align:left"><th>CVE</th><th>System</th><th>Paket</th><th>Behoben in</th><th>Frist</th></tr>
+{% for f, v, s in rows %}
+<tr style="border-top:1px solid #eee"><td><a href="{{ base_url }}/cves/{{ v.cve_id }}">{{ v.cve_id }}</a></td><td><a href="{{ base_url }}/systems/{{ s.id }}">{{ s.name }}</a></td><td>{{ f.package }}</td><td>{{ f.fixed_version }}</td><td>{{ f.due_at.strftime('%d.%m.%Y %H:%M') if f.due_at else '–' }}</td></tr>
+{% endfor %}
+</table>
+<p style="color:#666;font-size:12px;margin-top:16px"><a href="{{ base_url }}/">Zum Patchportal</a></p>
+</body></html>

@@ -1,0 +1,16 @@
+<table class="tbl small">
+  <thead><tr><th>Zeit</th><th>Benutzer</th>{% if not hide_system %}<th>System</th>{% endif %}<th>Ereignis</th><th>Details</th></tr></thead>
+  <tbody>
+  {% for ev in events %}
+    <tr>
+      <td class="nowrap">{{ ev.ts|dt }}</td>
+      <td>{{ ev.actor }}{% if ev.source_ip %}<br><span class="muted">{{ ev.source_ip }}</span>{% endif %}</td>
+      {% if not hide_system %}<td>{% if ev.system_id %}<a href="/systems/{{ ev.system_id }}">{{ ev.system_name }}</a>{% else %}{{ ev.system_name }}{% endif %}</td>{% endif %}
+      <td>{{ ACTION_LABELS.get(ev.action, ev.action) }}</td>
+      <td class="details">{% for k, v in (ev.details|fromjson).items() %}<span class="kvp"><span class="muted">{{ k }}:</span> {{ v }}</span>{% endfor %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="muted">Keine Einträge.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>

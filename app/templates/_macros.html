@@ -1,0 +1,32 @@
+{% macro prio(p) -%}
+<span class="prio prio-{{ p }}"><span class="dot" aria-hidden="true"></span>{{ p|capitalize }}</span>
+{%- endmacro %}
+
+{% macro kevbadge(v) -%}
+{% if v.kev %}<span class="badge kev" title="Im CISA-KEV-Katalog: aktiv ausgenutzt{% if v.kev_date_added %} (seit {{ v.kev_date_added.strftime('%d.%m.%Y') }}){% endif %}">KEV</span>{% endif %}
+{%- endmacro %}
+
+{% macro scanstatus(s) -%}
+{% if not s.scan_enabled %}<span class="muted">Scan aus</span>
+{% elif s.last_scan_status == 'ok' %}<span class="state ok">✓ ok</span>
+{% elif s.last_scan_status == 'fehler' %}<span class="state err" title="{{ s.last_scan_error }}">✕ Fehler</span>
+{% elif s.os_family != 'linux' %}<span class="muted">nicht unterstützt (MVP)</span>
+{% else %}<span class="muted">noch nicht gescannt</span>{% endif %}
+{%- endmacro %}
+
+{% macro counts(c) -%}
+{% set c = c or {} %}
+<span class="counts">
+{% for p in PRIORITIES %}{% if c.get(p) %}<span class="cnt prio-{{ p }}" title="{{ p|capitalize }}"><span class="dot" aria-hidden="true"></span>{{ c.get(p) }}</span>{% endif %}{% endfor %}
+{% if not c %}<span class="muted">keine</span>{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro due(f, now) -%}
+{% if f.due_at %}
+  {% set overdue = aware(f.due_at) < now %}
+  <span class="{{ 'state err' if overdue }}">{{ f.due_at|dt }}{% if overdue %} · überfällig{% endif %}</span>
+{% else %}<span class="muted">Wartungsfenster</span>{% endif %}
+{%- endmacro %}
+
+{% macro csrf_field(csrf) -%}<input type="hidden" name="csrf_token" value="{{ csrf }}">{%- endmacro %}
