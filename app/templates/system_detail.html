@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, kevbadge, scanstatus, due, csrf_field %}
+{% block title %}{{ s.name }}{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>{{ s.name }} <span class="muted mono small">{{ s.address }}</span></h1>
+  <div class="actions">
+    {% if user.is_admin %}
+      {% for proto in ['ssh', 'rdp'] %}{% if s[proto ~ '_enabled'] %}
+        <form method="post" action="/systems/{{ s.id }}/connect/{{ proto }}" target="_blank" class="inline">
+          {{ csrf_field(csrf) }}
+          <button class="btn primary" {{ 'disabled' if proto not in creds }} title="{{ 'Zuerst eigene Zugangsdaten hinterlegen' if proto not in creds else 'Öffnet ein neues Fenster' }}">{{ proto|upper }} verbinden</button>
+        </form>
+      {% endif %}{% endfor %}
+      <form method="post" action="/systems/{{ s.id }}/scan" class="inline">{{ csrf_field(csrf) }}<button class="btn" {{ 'disabled' if not s.scan_enabled or s.os_family != 'linux' }}>Jetzt scannen</button></form>
+    {% endif %}
+    {% if user.is_owner %}<a class="btn" href="/systems/{{ s.id }}/edit">Bearbeiten</a>{% endif %}
+  </div>
+</div>
+
+<div class="cols">
+<section class="card">
+  <h2>Stammdaten</h2>
+  <dl class="kv">
+    <dt>Betriebssystem</dt><dd>{{ s.os_name or s.os_family|capitalize }}{% if s.kernel %} · Kernel {{ s.kernel }}{% endif %}</dd>
+    <dt>Neustart nötig</dt><dd>{{ 'ja' if s.reboot_required else 'nein' }}</dd>
+    <dt>Schutzbedarf</dt><dd>{{ s.protection_need|replace('_', ' ') }}{% if s.internet_exposed %} · aus dem Internet erreichbar{% endif %}</dd>
+    <dt>Zugriff</dt><dd>{% if s.ssh_enabled %}SSH :{{ s.ssh_port }} {% endif %}{% if s.rdp_enabled %}RDP :{{ s.rdp_port }}{% endif %}</dd>
+    <dt>Letzter Scan</dt><dd>{{ scanstatus(s) }} {{ s.last_scan_at|dt }}</dd>
+    {% if s.last_scan_error %}<dt>Hinweis</dt><dd class="pre">{{ s.last_scan_error }}</dd>{% endif %}
+    <dt>SSH-Hostschlüssel</dt><dd class="mono small">{{ s.ssh_host_key_fingerprint or 'wird beim ersten Scan gelernt' }}
+      {% if user.is_owner and s.ssh_host_key_fingerprint %}
+      <form method="post" action="/systems/{{ s.id }}/hostkey-reset" class="inline">{{ csrf_field(csrf) }}<button class="link">zurücksetzen</button></form>{% endif %}</dd>
+    <dt>Kontakt</dt><dd>{{ s.owner_contact or '–' }}</dd>
+    {% if s.notes %}<dt>Notizen</dt><dd class="pre">{{ s.notes }}</dd>{% endif %}
+  </dl>
+</section>
+
+{% if user.is_admin %}
+<section class="card">
+  <h2>Meine Zugangsdaten</h2>
+  <p class="muted small">Nur für Sie sichtbar und verschlüsselt gespeichert. Sie werden nie an den Browser zurückgegeben, sondern nur beim Verbinden an Guacamole übergeben.</p>
+  {% for proto in ['ssh', 'rdp'] %}{% if s[proto ~ '_enabled'] %}
+    <h3>{{ proto|upper }}</h3>
+    {% if proto in creds %}
+      <p>Hinterlegt: <strong>{{ creds[proto].username }}</strong>{% if creds[proto].domain %} ({{ creds[proto].domain }}){% endif %},
+        {{ 'SSH-Schlüssel' if creds[proto].secret_type == 'ssh_key' else 'Passwort' }}, geändert {{ creds[proto].updated_at|dt }}</p>
+      <form method="post" action="/systems/{{ s.id }}/credentials/{{ proto }}/delete" class="inline">{{ csrf_field(csrf) }}<button class="link">löschen</button></form>
+    {% endif %}
+    <details {{ 'open' if proto not in creds }}>
+      <summary>{{ 'Ersetzen' if proto in creds else 'Hinterlegen' }}</summary>
+      <form method="post" action="/systems/{{ s.id }}/credentials" class="form" autocomplete="off">
+        {{ csrf_field(csrf) }}
+        <input type="hidden" name="protocol" value="{{ proto }}">
+        <label>Benutzername <input name="username" required autocomplete="off"></label>
+        {% if proto == 'rdp' %}<label>Domäne (optional) <input name="domain"></label>{% endif %}
+        <label>Passwort <input name="password" type="password" autocomplete="new-password"></label>
+        {% if proto == 'ssh' %}
+        <label>oder privater SSH-Schlüssel (OpenSSH/PEM) <textarea name="private_key" rows="4" class="mono" spellcheck="false"></textarea></label>
+        <label>Passphrase des Schlüssels (optional) <input name="passphrase" type="password" autocomplete="new-password"></label>
+        {% endif %}
+        <button class="btn">Speichern</button>
+      </form>
+    </details>
+  {% endif %}{% endfor %}
+</section>
+{% endif %}
+</div>
+
+<section class="card">
+  <div class="head">
+    <h2>Findings</h2>
+    <div class="tabs"><a href="?show=offen" class="{{ 'active' if show == 'offen' }}">offen</a><a href="?show=behoben" class="{{ 'active' if show == 'behoben' }}">behoben</a></div>
+  </div>
+  <table class="tbl">
+    <thead><tr><th>CVE</th><th>Priorität</th><th>Paket</th><th>Installiert</th><th>Behoben in</th><th class="num">CVSS</th><th class="num">EPSS</th><th>{{ 'Frist' if show == 'offen' else 'Behoben am' }}</th></tr></thead>
+    <tbody>
+    {% for f in findings %}
+      <tr>
+        <td><a href="/cves/{{ f.cve_id }}">{{ f.cve_id }}</a> {{ kevbadge(f.vulnerability) }}</td>
+        <td>{{ prio(f.priority) }}</td>
+        <td class="mono">{{ f.package }}</td>
+        <td class="mono small">{{ f.installed_version }}</td>
+        <td class="mono small">{{ f.fixed_version }}</td>
+        <td class="num">{{ f.vulnerability.cvss_score|num }}</td>
+        <td class="num">{{ f.vulnerability.epss|pct }}</td>
+        <td>{% if show == 'offen' %}{{ due(f, now) }}{% else %}{{ f.resolved_at|dt }}{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8" class="muted">Keine {{ show }}en Findings.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>Ausstehende Updates ({{ updates|length }})</h2>
+  {% if updates %}
+  <details><summary>Anzeigen</summary>
+  <table class="tbl small">
+    <thead><tr><th>Paket</th><th>Installiert</th><th>Verfügbar</th><th>Quelle</th><th>Sicherheit</th><th>Seit</th></tr></thead>
+    <tbody>{% for u in updates %}<tr><td class="mono">{{ u.package }}</td><td class="mono">{{ u.installed_version }}</td><td class="mono">{{ u.available_version }}</td><td>{{ u.origin }}</td><td>{{ 'ja' if u.is_security }}</td><td>{{ u.first_seen|d }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </details>
+  {% else %}<p class="muted">Keine ausstehenden Updates bekannt.</p>{% endif %}
+</section>
+
+<section class="card" id="verlauf">
+  <div class="head"><h2>Verlauf (Audit-Log)</h2><div><a href="/audit?system={{ s.id }}&days=0">alle Einträge</a> · <a href="/audit/export.csv?system={{ s.id }}">CSV-Export</a></div></div>
+  {% if user.is_admin %}
+  <form method="post" action="/systems/{{ s.id }}/note" class="form row">
+    {{ csrf_field(csrf) }}
+    <input name="text" required placeholder="Manueller Vermerk, z. B. 'Kernel-Update manuell eingespielt, Ticket 1234'">
+    <button class="btn">Vermerk speichern</button>
+  </form>
+  {% endif %}
+  {% include "_events.html" %}
+  {% if jobs %}<h3>Letzte Aufträge</h3>
+  <ul class="plain">{% for j in jobs %}<li>#{{ j.id }} {{ j.kind }} · {{ j.status }} · {{ j.created_at|dt }} · {{ j.requested_by }}</li>{% endfor %}</ul>{% endif %}
+</section>
+{% endblock %}

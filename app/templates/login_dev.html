@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Anmelden{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>Anmelden (Entwicklungsmodus)</h1>
+  <p class="muted">Im Betrieb erfolgt die Anmeldung über Microsoft Entra ID. Dieser Dialog erscheint nur mit <code>AUTH_MODE=dev</code>.</p>
+  <form method="post" action="/login/dev" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Name <input name="name" required value="Testadmin"></label>
+    <label>Rolle
+      <select name="role">{% for r, l in ROLE_LABEL.items() %}<option value="{{ r }}" {{ 'selected' if r == 'Portal.Owner' }}>{{ l }}</option>{% endfor %}</select>
+    </label>
+    <button class="btn primary">Anmelden</button>
+  </form>
+</section>
+{% endblock %}

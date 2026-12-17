@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Scans{% endblock %}
+{% block content %}
+<h1>Scans und Aufträge</h1>
+<section class="card">
+  <dl class="kv">
+    <dt>Täglicher Scan</dt><dd class="mono">{{ scan_cron }}</dd>
+    <dt>KEV-Prüfung</dt><dd class="mono">{{ kev_cron }}</dd>
+    <dt>Mailversand</dt><dd>{{ mail_mode }}{% if mail_to %} an {{ mail_to|join(', ') }}{% endif %}</dd>
+  </dl>
+  {% if user.is_admin %}
+  <div class="actions">
+    {% for k, l in [('scan_all','Alle Systeme jetzt scannen (inkl. Mail)'),('kev_check','KEV-Katalog jetzt prüfen'),('send_report','Tagesbericht jetzt senden')] %}
+    <form method="post" action="/scans/run" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="kind" value="{{ k }}"><button class="btn">{{ l }}</button></form>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+<section class="card">
+  <h2>Scan-Läufe</h2>
+  <table class="tbl">
+    <thead><tr><th>#</th><th>Start</th><th>Ende</th><th>Auslöser</th><th>Status</th><th class="num">ok</th><th class="num">Fehler</th><th class="num">neu</th><th class="num">behoben</th><th>Protokoll</th></tr></thead>
+    <tbody>
+    {% for r in runs %}
+      <tr><td>{{ r.id }}</td><td>{{ r.started_at|dt }}</td><td>{{ r.finished_at|dt }}</td><td>{{ r.trigger }}</td><td>{{ r.status }}</td>
+        <td class="num">{{ r.systems_ok }}</td><td class="num">{{ r.systems_failed }}</td><td class="num">{{ r.findings_new }}</td><td class="num">{{ r.findings_resolved }}</td>
+        <td>{% if r.log %}<details><summary>anzeigen</summary><pre>{{ r.log }}</pre></details>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="10" class="muted">Noch keine Läufe.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+<section class="card">
+  <h2>Aufträge</h2>
+  <table class="tbl">
+    <thead><tr><th>#</th><th>Art</th><th>System</th><th>Von</th><th>Status</th><th>Erstellt</th><th>Fertig</th><th>Ausgabe</th></tr></thead>
+    <tbody>
+    {% for j in jobs %}
+      <tr><td>{{ j.id }}</td><td>{{ j.kind }}</td><td>{{ j.system.name if j.system else '–' }}</td><td>{{ j.requested_by }}</td><td>{{ j.status }}</td><td>{{ j.created_at|dt }}</td><td>{{ j.finished_at|dt }}</td>
+        <td>{% if j.output %}<details><summary>anzeigen</summary><pre>{{ j.output }}</pre></details>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="8" class="muted">Noch keine Aufträge.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

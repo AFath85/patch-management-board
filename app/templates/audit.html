@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Audit-Log{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Audit-Log</h1>
+  <div class="actions">
+    <a class="btn" href="/audit/export.csv?system={{ f.system or '' }}&action={{ f.action }}&actor={{ f.actor }}&days={{ f.days }}">CSV-Export</a>
+    <form method="post" action="/audit/verify" class="inline">{{ csrf_field(csrf) }}<button class="btn">Hash-Kette prüfen</button></form>
+  </div>
+</div>
+<p class="muted small">Das Log ist nur anfügbar. Jeder Eintrag enthält den Hash des vorigen; Änderungen an alten Einträgen fallen bei der Prüfung auf.</p>
+<form method="get" class="filters">
+  <select name="system"><option value="">alle Systeme</option>{% for s in systems %}<option value="{{ s.id }}" {{ 'selected' if f.system == s.id }}>{{ s.name }}</option>{% endfor %}</select>
+  <select name="action"><option value="">alle Ereignisse</option>{% for k, l in ACTION_LABELS.items() %}<option value="{{ k }}" {{ 'selected' if f.action == k }}>{{ l }}</option>{% endfor %}</select>
+  <input name="actor" value="{{ f.actor }}" placeholder="Benutzer">
+  <select name="days">{% for d, l in [(1,'24 Stunden'),(7,'7 Tage'),(30,'30 Tage'),(90,'90 Tage'),(365,'1 Jahr'),(0,'alles')] %}<option value="{{ d }}" {{ 'selected' if f.days == d }}>{{ l }}</option>{% endfor %}</select>
+  <button class="btn">Filtern</button>
+</form>
+<p class="muted">{{ events|length }} Einträge (max. 500 angezeigt, Export enthält alle)</p>
+{% include "_events.html" %}
+{% endblock %}

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Fehler {{ code }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>{{ {400: 'Ungültige Anfrage', 401: 'Nicht angemeldet', 403: 'Kein Zugriff', 404: 'Nicht gefunden'}.get(code, 'Fehler') }}</h1>
+  <p>{{ detail }}</p>
+  <p><a href="/">Zum Dashboard</a></p>
+</section>
+{% endblock %}

@@ -1,0 +1,38 @@
+# Reverse Proxy für das Patchportal.
+# TLS: Standard ist "tls internal" (Caddy erzeugt eine eigene interne CA).
+# Mit Zertifikat der internen PKI stattdessen:  tls /certs/portal.crt /certs/portal.key
+{
+	admin off
+}
+
+{$PORTAL_HOSTNAME} {
+	tls internal
+
+	# Nur aus erlaubten Netzen (Standard: private Adressbereiche)
+	@denied not remote_ip {$ALLOWED_NETWORKS:private_ranges}
+	respond @denied "Zugriff verweigert" 403
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	# Guacamole (Web-SSH/RDP). Anmeldung nur über Tokens des Portals.
+	redir /guacamole /guacamole/
+	handle /guacamole/* {
+		reverse_proxy guacamole:8080 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy portal:8000
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

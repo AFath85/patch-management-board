@@ -1,0 +1,101 @@
+# Patchportal: Docker-Compose-Stack für eine Debian-VM auf Proxmox.
+# Start:  docker compose up -d     (vorher .env anlegen, siehe docs/INSTALLATION.md)
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "443:443"
+      - "80:80"
+    environment:
+      PORTAL_HOSTNAME: ${PORTAL_HOSTNAME}
+      ALLOWED_NETWORKS: ${ALLOWED_NETWORKS:-private_ranges}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - portal
+      - guacamole
+
+  portal:
+    build: .
+    image: patchportal:latest
+    restart: unless-stopped
+    command: ["web"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://patchportal:${POSTGRES_PASSWORD}@db:5432/patchportal
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    image: patchportal:latest
+    restart: unless-stopped
+    command: ["worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://patchportal:${POSTGRES_PASSWORD}@db:5432/patchportal
+      SCAN_SSH_KEY_PATH: /run/secrets/scan_ssh_key
+    volumes:
+      - ./secrets/scan_ed25519:/run/secrets/scan_ssh_key:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      portal:
+        condition: service_started
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: patchportal
+      POSTGRES_USER: patchportal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patchportal -d patchportal"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    volumes:
+      - recordings:/recordings
+
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    restart: unless-stopped
+    environment:
+      GUACD_HOSTNAME: guacd
+      GUACD_PORT: "4822"
+      # aktiviert die Erweiterung guacamole-auth-json (Anmeldung nur über Portal-Tokens)
+      JSON_SECRET_KEY: ${GUAC_JSON_SECRET_KEY}
+      REMOTE_IP_VALVE_ENABLED: "true"
+    depends_on:
+      - guacd
+
+  # Legt das Aufzeichnungsverzeichnis mit passenden Rechten für guacd an (einmalig)
+  recordings-init:
+    image: alpine:3.22
+    command: ["sh", "-c", "chown 1000:1000 /recordings && chmod 2750 /recordings"]
+    volumes:
+      - recordings:/recordings
+    restart: "no"
+
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:
+  recordings:

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Patchportal{% endblock %} · Patchportal</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">Patchportal</a>
+  {% if user %}
+  <nav>
+    <a href="/" class="{{ 'active' if request.url.path == '/' }}">Dashboard</a>
+    <a href="/systems" class="{{ 'active' if request.url.path.startswith('/systems') }}">Systeme</a>
+    <a href="/findings" class="{{ 'active' if request.url.path.startswith('/findings') or request.url.path.startswith('/cves') }}">Findings</a>
+    <a href="/scans" class="{{ 'active' if request.url.path.startswith('/scans') }}">Scans</a>
+    <a href="/audit" class="{{ 'active' if request.url.path.startswith('/audit') }}">Audit-Log</a>
+  </nav>
+  <div class="who">
+    <span>{{ user.name }} <span class="muted">({{ user.role_label }})</span></span>
+    <form method="post" action="/logout" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="link">Abmelden</button>
+    </form>
+  </div>
+  {% endif %}
+</header>
+{% if auth_mode == 'dev' %}<div class="devbanner">Entwicklungsmodus: Anmeldung ohne Entra ID. Nicht produktiv verwenden.</div>{% endif %}
+<main>
+  {% if flash %}<div class="flash {{ flash.kind }}">{{ flash.msg }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, kevbadge, due %}
+{% block title %}{{ v.cve_id }}{% endblock %}
+{% block content %}
+<h1>{{ v.cve_id }} {{ kevbadge(v) }}</h1>
+<section class="card">
+  <dl class="kv">
+    <dt>CVSS</dt><dd>{{ v.cvss_score|num }} {% if v.cvss_vector %}<span class="mono small">{{ v.cvss_vector }}</span>{% endif %} <span class="muted">{{ v.cvss_source }}</span></dd>
+    <dt>Hersteller-Einstufung</dt><dd>{{ v.vendor_severity or '–' }}</dd>
+    <dt>EPSS</dt><dd>{{ v.epss|pct }}{% if v.epss_percentile is not none %} <span class="muted">(Perzentil {{ v.epss_percentile|pct }})</span>{% endif %}</dd>
+    <dt>CISA KEV</dt><dd>{% if v.kev %}ja, aufgenommen {{ v.kev_date_added.strftime('%d.%m.%Y') if v.kev_date_added }}{% if v.kev_ransomware == 'Known' %} · in Ransomware-Kampagnen genutzt{% endif %}{% else %}nein{% endif %}</dd>
+    <dt>Beschreibung</dt><dd>{{ v.summary or '–' }}</dd>
+    <dt>Links</dt><dd>
+      <a href="https://nvd.nist.gov/vuln/detail/{{ v.cve_id }}" target="_blank" rel="noopener">NVD</a> ·
+      <a href="https://security-tracker.debian.org/tracker/{{ v.cve_id }}" target="_blank" rel="noopener">Debian</a> ·
+      <a href="https://ubuntu.com/security/{{ v.cve_id }}" target="_blank" rel="noopener">Ubuntu</a> ·
+      <a href="https://access.redhat.com/security/cve/{{ v.cve_id }}" target="_blank" rel="noopener">Red Hat</a> ·
+      <a href="https://osv.dev/vulnerability/{{ v.cve_id }}" target="_blank" rel="noopener">OSV</a>
+    </dd>
+  </dl>
+</section>
+<section class="card">
+  <h2>Betroffene Systeme</h2>
+  <table class="tbl">
+    <thead><tr><th>System</th><th>Priorität</th><th>Paket</th><th>Installiert</th><th>Behoben in</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for f, s in rows %}
+      <tr><td><a href="/systems/{{ s.id }}">{{ s.name }}</a></td><td>{{ prio(f.priority) }}</td><td class="mono">{{ f.package }}</td>
+        <td class="mono small">{{ f.installed_version }}</td><td class="mono small">{{ f.fixed_version }}</td>
+        <td>{% if f.resolved_at %}behoben {{ f.resolved_at|d }}{% else %}offen, Frist {{ due(f, now) }}{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

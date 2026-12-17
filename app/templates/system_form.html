@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}{{ 'System anlegen' if is_new else 'System bearbeiten' }}{% endblock %}
+{% block content %}
+<h1>{{ 'System anlegen' if is_new else 'System bearbeiten: ' ~ s.name }}</h1>
+<form method="post" class="form card">
+  {{ csrf_field(csrf) }}
+  <div class="grid2">
+    <label>Name <input name="name" required maxlength="120" value="{{ s.name or '' }}" placeholder="z. B. srv-web01"></label>
+    <label>IP-Adresse oder DNS-Name <input name="address" required maxlength="255" value="{{ s.address or '' }}" placeholder="192.168.10.21"></label>
+    <label>Betriebssystem-Familie
+      <select name="os_family">{% for o in OS_FAMILIES %}<option value="{{ o }}" {{ 'selected' if s.os_family == o }}>{{ o|capitalize }}</option>{% endfor %}</select>
+    </label>
+    <label>Schutzbedarf (ISMS)
+      <select name="protection_need">{% for o in PROTECTION_NEEDS %}<option value="{{ o }}" {{ 'selected' if s.protection_need == o }}>{{ o|replace('_', ' ') }}</option>{% endfor %}</select>
+    </label>
+  </div>
+  <fieldset>
+    <legend>Zugriff</legend>
+    <div class="grid2">
+      <label class="check"><input type="checkbox" name="ssh_enabled" {{ 'checked' if s.ssh_enabled }}> SSH erlauben</label>
+      <label>SSH-Port <input name="ssh_port" type="number" min="1" max="65535" value="{{ s.ssh_port }}"></label>
+      <label class="check"><input type="checkbox" name="rdp_enabled" {{ 'checked' if s.rdp_enabled }}> RDP erlauben</label>
+      <label>RDP-Port <input name="rdp_port" type="number" min="1" max="65535" value="{{ s.rdp_port }}"></label>
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>Bewertung und Scan</legend>
+    <label class="check"><input type="checkbox" name="scan_enabled" {{ 'checked' if s.scan_enabled }}> Täglich scannen (nur Linux im MVP)</label>
+    <label class="check"><input type="checkbox" name="internet_exposed" {{ 'checked' if s.internet_exposed }}> Aus dem Internet erreichbar (hebt Priorität um eine Stufe)</label>
+  </fieldset>
+  <label>Verantwortlich / Kontakt <input name="owner_contact" maxlength="255" value="{{ s.owner_contact or '' }}"></label>
+  <label>Notizen <textarea name="notes" rows="3">{{ s.notes or '' }}</textarea></label>
+  <div class="actions">
+    <button class="btn primary">Speichern</button>
+    <a class="btn" href="{{ '/systems' if is_new else '/systems/' ~ s.id }}">Abbrechen</a>
+  </div>
+</form>
+{% if not is_new %}
+<form method="post" action="/systems/{{ s.id }}/delete" class="card danger">
+  {{ csrf_field(csrf) }}
+  <h2>System löschen</h2>
+  <p>Löscht das System mit Findings, Updates und allen hinterlegten Zugangsdaten. Das Audit-Log bleibt erhalten.</p>
+  <label class="check"><input type="checkbox" required> Ja, {{ s.name }} endgültig löschen</label>
+  <button class="btn danger">Löschen</button>
+</form>
+{% endif %}
+{% endblock %}

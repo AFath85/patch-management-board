@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"></head>
+<body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1b1b1b">
+<h2 style="margin:0 0 4px">Patch- und Schwachstellenbericht</h2>
+<p style="color:#666;margin:0 0 16px">Stand {{ now.strftime('%d.%m.%Y %H:%M') }} UTC{% if run %} · Scan-Lauf #{{ run.id }}: {{ run.systems_ok }} ok, {{ run.systems_failed }} Fehler{% endif %}</p>
+
+<table cellpadding="6" style="border-collapse:collapse;margin-bottom:16px">
+<tr>{% for p, c in counts.items() %}<td style="border:1px solid #ddd;text-align:center"><div style="font-size:12px;color:#666">{{ p|capitalize }}</div><div style="font-size:20px;font-weight:600">{{ c }}</div></td>{% endfor %}
+<td style="border:1px solid #ddd;text-align:center"><div style="font-size:12px;color:#666">Überfällig</div><div style="font-size:20px;font-weight:600">{{ overdue|length }}</div></td></tr>
+</table>
+
+{% if failed %}
+<h3 style="color:#b42318">Nicht gescannte Systeme</h3>
+<ul>{% for s in failed %}<li><strong>{{ s.name }}</strong> ({{ s.address }}): {{ s.last_scan_error[:300] }}</li>{% endfor %}</ul>
+{% endif %}
+
+<h3>Neue kritische und hohe Findings</h3>
+{% if new_rows %}
+<table cellpadding="5" style="border-collapse:collapse;width:100%">
+<tr style="background:#f3f3f3;text-align:left"><th>Priorität</th><th>CVE</th><th>System</th><th>Paket</th><th>CVSS</th><th>EPSS</th><th>Frist</th></tr>
+{% for f, v, s in new_rows %}
+<tr style="border-top:1px solid #eee"><td><strong>{{ f.priority|upper }}</strong></td>
+<td><a href="{{ base_url }}/cves/{{ v.cve_id }}">{{ v.cve_id }}</a>{% if v.kev %} <strong style="color:#b42318">KEV</strong>{% endif %}</td>
+<td>{{ s.name }}</td><td>{{ f.package }}</td><td>{{ '%.1f'|format(v.cvss_score) if v.cvss_score is not none else '–' }}</td>
+<td>{{ '%.1f %%'|format(v.epss * 100) if v.epss is not none else '–' }}</td><td>{{ f.due_at.strftime('%d.%m.%Y') if f.due_at else '–' }}</td></tr>
+{% endfor %}
+</table>
+{% else %}<p style="color:#666">Keine neuen kritischen oder hohen Findings seit dem letzten Lauf.</p>{% endif %}
+
+<h3>Überfällige Fristen</h3>
+{% if overdue %}
+<table cellpadding="5" style="border-collapse:collapse;width:100%">
+<tr style="background:#f3f3f3;text-align:left"><th>Priorität</th><th>CVE</th><th>System</th><th>Paket</th><th>Frist</th></tr>
+{% for f, v, s in overdue %}
+<tr style="border-top:1px solid #eee"><td>{{ f.priority|upper }}</td><td><a href="{{ base_url }}/cves/{{ v.cve_id }}">{{ v.cve_id }}</a>{% if v.kev %} <strong style="color:#b42318">KEV</strong>{% endif %}</td><td>{{ s.name }}</td><td>{{ f.package }}</td><td>{{ f.due_at.strftime('%d.%m.%Y') }}</td></tr>
+{% endfor %}
+</table>
+{% else %}<p style="color:#666">Keine überfälligen Fristen.</p>{% endif %}
+
+<h3>Übersicht pro System</h3>
+<table cellpadding="5" style="border-collapse:collapse">
+<tr style="background:#f3f3f3;text-align:left"><th>System</th><th>Kritisch</th><th>Hoch</th><th>Mittel</th><th>Niedrig</th><th>Neustart</th></tr>
+{% for row in per_system %}
+<tr style="border-top:1px solid #eee"><td><a href="{{ base_url }}/systems/{{ row.s.id }}">{{ row.s.name }}</a></td><td>{{ row.counts.kritisch }}</td><td>{{ row.counts.hoch }}</td><td>{{ row.counts.mittel }}</td><td>{{ row.counts.niedrig }}</td><td>{{ 'ja' if row.s.reboot_required else '' }}</td></tr>
+{% endfor %}
+</table>
+<p style="color:#666;font-size:12px;margin-top:16px"><a href="{{ base_url }}/">Zum Patchportal</a></p>
+</body></html>
