@@ -7,7 +7,7 @@ Platzhalter wie `patchportal.firma.local` oder `192.168.10.50` durch eigene Wert
 
 1. [Voraussetzungen](#1-voraussetzungen)
 2. [VM auf Proxmox anlegen](#2-vm-auf-proxmox-anlegen)
-3. [Debian vorbereiten und Docker installieren](#3-debian-vorbereiten-und-docker-installieren)
+3. [AlmaLinux vorbereiten und Docker installieren](#3-almalinux-vorbereiten-und-docker-installieren)
 4. [App-Registrierung in Entra ID](#4-app-registrierung-in-entra-id)
 5. [Mailversand über Exchange Online](#5-mailversand-über-exchange-online)
 6. [Portal konfigurieren und starten](#6-portal-konfigurieren-und-starten)
@@ -40,51 +40,100 @@ Platzhalter wie `patchportal.firma.local` oder `192.168.10.50` durch eigene Wert
 | ausgehend | `www.cisa.gov`, ersatzweise `raw.githubusercontent.com` | 443 | KEV-Katalog |
 | ausgehend | `api.first.org` | 443 | EPSS-Werte |
 | ausgehend | `services.nvd.nist.gov` | 443 | CVSS, falls das Advisory keinen Wert liefert |
-| ausgehend (nur bei Installation/Update) | Docker Hub, PyPI, Debian-Spiegel, `download.docker.com` | 443 | Images und Pakete |
+| ausgehend (nur bei Installation/Update) | Docker Hub, PyPI, AlmaLinux-Spiegel, `download.docker.com` | 443 | Images und Pakete |
 
 Die Zielsysteme selbst brauchen wie bisher Zugriff auf ihre Paketquellen, das Portal lädt keine Updates für sie herunter.
 
 ## 2. VM auf Proxmox anlegen
 
-1. Debian-ISO in Proxmox hochladen: *Datacenter → Storage (z. B. local) → ISO Images → Download from URL*,
-   aktuelles Debian 13 „trixie“ netinst-Image (amd64).
+Als Betriebssystem der VM dient **AlmaLinux 10** (Enterprise Linux, binärkompatibel zu RHEL 10, aktuell 10.3).
+
+| | Empfehlung |
+|---|---|
+| vCPU | 2, CPU-Typ **`host`** (siehe Hinweis) |
+| RAM | 4 GB |
+| Disk | 32 GB, mit regelmäßigen RDP-Aufzeichnungen 50 bis 64 GB |
+| Netzwerk | VirtIO, feste IP im Admin-/Management-Netz |
+
+1. ISO in Proxmox hochladen: *Datacenter → Storage (z. B. local) → ISO Images → Download from URL*,
+   aktuelles AlmaLinux-10-Image `AlmaLinux-10-latest-x86_64-minimal.iso` von [almalinux.org](https://almalinux.org/get-almalinux/).
 2. *Create VM*:
    - **General:** Name `patchportal`, ggf. eigener Pool/Tag „management“.
-   - **OS:** Debian-ISO, Typ Linux 6.x.
+   - **OS:** AlmaLinux-ISO, Typ Linux 6.x.
    - **System:** Machine `q35`, BIOS `OVMF (UEFI)` mit EFI-Disk, *Qemu Agent* aktivieren.
    - **Disks:** 32 GB, Bus `VirtIO SCSI single`, *Discard* an (bei SSD/Thin-Storage).
-   - **CPU:** 2 Kerne, Typ `host`.
+   - **CPU:** 2 Kerne, Typ **`host`**.
    - **Memory:** 4096 MB.
    - **Network:** Bridge des Admin-Netzes, ggf. VLAN-Tag, Modell `VirtIO`, *Firewall* an.
-3. Debian minimal installieren: keine Desktop-Umgebung, nur *SSH server* und *Standard-Systemwerkzeuge*.
-   Feste IP vergeben (oder DHCP-Reservierung).
-4. Nach der Installation: `apt install qemu-guest-agent && systemctl enable --now qemu-guest-agent`.
+3. AlmaLinux installieren: Software-Auswahl **Minimal Install**, SELinux bleibt auf *Enforcing*.
+   Feste IP vergeben (oder DHCP-Reservierung), Root-Login per SSH nur mit Schlüssel oder einen Admin-Benutzer mit sudo anlegen.
+4. Nach der Installation: `dnf install -y qemu-guest-agent && systemctl enable --now qemu-guest-agent`.
 5. **Sicherung:** VM in einen Proxmox-Backup-Server-Job aufnehmen (täglich, Modus *Snapshot*).
 6. **Optional, empfohlen:** Proxmox-Firewall für die VM: eingehend nur 443/80 aus den Admin-Netzen und 22 vom eigenen Admin-PC.
 
-> Warum VM und nicht LXC: Docker läuft in LXC-Containern nur mit Einschränkungen (Nesting, AppArmor). Eine VM ist robuster und sauber zu sichern.
+> **Wichtig, CPU-Typ:** AlmaLinux 10 setzt in der Standard-Variante x86-64-v3 voraus (AVX2, ab etwa Intel Haswell bzw. AMD Zen).
+> Der Proxmox-Standardtyp `x86-64-v2-AES` reicht dafür nicht, die Installation startet dann nicht. Mit `host` oder `x86-64-v3` klappt es.
+> Für ältere CPUs gibt es die AlmaLinux-Variante `x86_64_v2`.
 
-## 3. Debian vorbereiten und Docker installieren
+> Warum VM und nicht LXC: Docker läuft in LXC-Containern nur mit Einschränkungen. Eine VM ist robuster und sauber zu sichern.
+
+## 3. AlmaLinux vorbereiten und Docker installieren
 
 Als root auf der VM:
 
 ```bash
-apt update && apt full-upgrade -y
-apt install -y ca-certificates curl git unattended-upgrades openssl
-dpkg-reconfigure -plow unattended-upgrades   # automatische Sicherheitsupdates für die VM selbst
+dnf -y upgrade
+dnf -y install git openssl dnf-plugins-core dnf-automatic policycoreutils-python-utils
 
-# Docker Engine aus dem offiziellen Repository
-install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-chmod a+r /etc/apt/keyrings/docker.asc
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-  > /etc/apt/sources.list.d/docker.list
-apt update
-apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+# Automatische Sicherheitsupdates für die VM selbst (nur Sicherheitsupdates, ohne Neustart)
+sed -i 's/^upgrade_type.*/upgrade_type = security/; s/^apply_updates.*/apply_updates = yes/' /etc/dnf/automatic.conf
+systemctl enable --now dnf-automatic.timer
+
+# Docker Engine aus dem offiziellen Repository (RHEL-Repository, passt für AlmaLinux)
+dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# SELinux-Unterstützung für Container einschalten (Container laufen dann im Typ container_t)
+mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "selinux-enabled": true,
+  "log-driver": "local"
+}
+EOF
+
+systemctl enable --now docker
 docker run --rm hello-world
 ```
 
-Falls euer Netz ausgehend nur über einen Proxy ins Internet kommt, Proxy für Docker und apt eintragen (siehe Docker-Dokumentation „Configure the daemon to use a proxy“).
+Ist `podman` aus der Minimal-Installation vorhanden, stört es nicht. Das Portal ist aber nur mit Docker Engine und
+Docker Compose getestet, nicht mit Podman.
+
+**SELinux:** bleibt auf *Enforcing*. Die Datei `docker-compose.yml` hängt die eingebundenen Dateien (Caddyfile, Zertifikate,
+Scan-Schlüssel) mit der Option `:z` ein, damit Docker sie für Container passend kennzeichnet. Liegen die Dateien wie hier
+unter `/opt/patchportal`, ist sonst nichts zu tun. Prüfen mit `getenforce` (Ausgabe `Enforcing`) und bei Problemen
+`ausearch -m avc -ts recent`.
+
+**firewalld:** Docker trägt veröffentlichte Ports (443, 80) selbst in die Firewall ein und umgeht dabei die Regeln der
+firewalld-Zone `public`. Eine Einschränkung auf Admin-Netze per firewalld greift für diese Ports also **nicht**. Deshalb
+filtern zwei andere Stellen:
+
+- **Caddy** lässt nur die Netze aus `ALLOWED_NETWORKS` in `.env` durch (Standard: private Adressbereiche).
+- **Proxmox-Firewall** vor der VM (Schritt 2.6), eingehend nur 443/80 aus den Admin-Netzen.
+
+Für SSH auf die VM selbst gilt firewalld normal, z. B. nur aus dem Admin-Netz:
+
+```bash
+firewall-cmd --permanent --zone=public --remove-service=ssh
+firewall-cmd --permanent --zone=public --add-rich-rule='rule family="ipv4" source address="10.10.0.0/24" service name="ssh" accept'
+firewall-cmd --reload
+```
+
+Falls euer Netz ausgehend nur über einen Proxy ins Internet kommt, Proxy in `/etc/dnf/dnf.conf` (`proxy=...`) und für Docker
+eintragen (siehe Docker-Dokumentation „Configure the daemon to use a proxy“).
+
+**Tipp:** Die Portal-VM selbst ist ein guter erster Testkandidat für den RHEL-Scan. Scan-Konto wie in Abschnitt 7
+anlegen und die VM mit ihrer eigenen IP als System eintragen.
 
 ## 4. App-Registrierung in Entra ID
 
@@ -169,7 +218,7 @@ cd patchportal
 cp .env.example .env
 chmod 600 .env
 ./deploy/generate-secrets.sh          # Ausgabe in .env bei den leeren Geheimnis-Feldern eintragen
-nano .env                             # Hostname, Entra-Werte, Mail-Werte eintragen
+vi .env                               # Hostname, Entra-Werte, Mail-Werte eintragen
 
 # SSH-Schlüssel für das Scan-Konto erzeugen
 ssh-keygen -t ed25519 -N "" -C "patchscan@patchportal" -f secrets/scan_ed25519
@@ -302,4 +351,6 @@ Löschen von Audit-Einträgen per Trigger.
 | Scan: „SSH-Hostschlüssel … hat sich geändert“ | System neu installiert? Dann im System *zurücksetzen*. Sonst Vorfall prüfen! |
 | Mail kommt nicht an | `docker compose logs worker`; bei Graph `Test-ServicePrincipalAuthorization` prüfen, bis zu 2 h Wartezeit |
 | Web-Terminal bleibt schwarz | `docker compose logs guacd guacamole`; Ziel von der VM aus per Port erreichbar? Zugangsdaten korrekt? |
+| Container meldet „Permission denied“ auf `/etc/caddy/Caddyfile` oder `/run/secrets/scan_ssh_key` | SELinux-Kennzeichnung: Dateien müssen unter `/opt/patchportal` liegen und in `docker-compose.yml` mit `:z` eingebunden sein; `ausearch -m avc -ts recent` zeigt die Ablehnung |
+| Portal aus einem Netz erreichbar, das firewalld eigentlich sperrt | Erwartet: Docker umgeht firewalld für veröffentlichte Ports. Mit `ALLOWED_NETWORKS` und Proxmox-Firewall einschränken (Abschnitt 3) |
 | Browser warnt vor dem Zertifikat | Caddy-Root-Zertifikat verteilen oder Zertifikat der internen PKI nutzen (Abschnitt 6) |
