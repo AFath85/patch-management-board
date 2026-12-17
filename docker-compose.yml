@@ -24,6 +24,7 @@ services:
   portal:
     build: .
     image: patchportal:latest
+    pull_policy: build   # eigenes Image, wird lokal gebaut und nie aus einer Registry geladen
     restart: unless-stopped
     command: ["web"]
     env_file: .env
@@ -39,7 +40,9 @@ services:
       retries: 3
 
   worker:
+    build: .
     image: patchportal:latest
+    pull_policy: build
     restart: unless-stopped
     command: ["worker"]
     env_file: .env
