@@ -25,6 +25,11 @@
     <div class="tile-value">{{ reboot|length }}</div>
     <div class="tile-sub muted">{{ reboot|map(attribute='name')|join(', ') or 'keine Systeme' }}</div>
   </div>
+  <div class="tile" title="Updates aus Quellen außerhalb von Debian/Ubuntu (z. B. Sury-PHP). Dafür gibt es keine CVE-Bewertung.">
+    <div class="tile-label">Fremdquellen ohne CVE-Bewertung</div>
+    <div class="tile-value">{{ third_party|length }}</div>
+    <div class="tile-sub muted">{% for s in third_party %}<a href="/systems/{{ s.id }}#updates">{{ s.name }}</a>{% if not loop.last %}, {% endif %}{% else %}keine Systeme{% endfor %}</div>
+  </div>
   <div class="tile">
     <div class="tile-label">Nicht gescannt</div>
     <div class="tile-value">{{ failed|length }}</div>

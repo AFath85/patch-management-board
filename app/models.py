@@ -37,6 +37,21 @@ PATCH_HOOKS = {
     "vmware_suspend": "VMware-Workstation-VMs der Nutzer vorher suspendieren",
     "nextcloud_app": "Nextcloud-Anwendung aktualisieren (Wartungsmodus, Updater, occ)",
 }
+# Paketquellen, deren Sicherheitsmeldungen die CVE-Prüfung kennt (Debian/Ubuntu über OSV).
+_DISTRO_ORIGINS = ("debian", "ubuntu")
+
+
+def is_third_party_origin(origin: str, os_id: str) -> bool:
+    """True, wenn ein apt-Update nicht aus den Debian-/Ubuntu-Quellen stammt (z. B. Sury-PHP, Docker, GitLab).
+
+    Für solche Pakete gibt es keine CVE-Zuordnung über die Distro-Advisories. Bei der RHEL-Familie liefert dnf die
+    CVE-Zuordnung je Repository selbst, dort wird nichts markiert.
+    """
+    if os_id not in ("debian", "ubuntu"):
+        return False
+    return not (origin or "").strip().lower().startswith(_DISTRO_ORIGINS)
+
+
 WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
 
@@ -195,6 +210,10 @@ class PendingUpdate(Base):
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     system = relationship("System", back_populates="updates")
+
+    @property
+    def third_party(self) -> bool:
+        return is_third_party_origin(self.origin, self.system.os_id if self.system else "")
 
 
 class Vulnerability(Base):

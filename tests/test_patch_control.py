@@ -184,3 +184,23 @@ def test_reader_cannot_change_maintenance(client, db):
                                                   "duration_minutes": "60", "weekdays": ["0"]}, follow_redirects=False)
     assert r.status_code in (303, 403)
     assert db.query(MaintenanceWindow).count() == 0
+
+
+def test_third_party_updates_flagged(client, db):
+    from app.models import PendingUpdate, is_third_party_origin
+    assert is_third_party_origin("trixie", "debian")
+    assert not is_third_party_origin("Debian-Security:13/stable-security", "debian")
+    assert not is_third_party_origin("Ubuntu:24.04/noble-updates", "ubuntu")
+    assert not is_third_party_origin("epel", "almalinux")
+    tok = login(client, "Portal.Owner")
+    s = System(name="nextcloud", address="10.0.0.9", os_family="linux", os_id="debian", patch_scope="sicherheit")
+    db.add(s)
+    db.commit()
+    db.add_all([PendingUpdate(system_id=s.id, package="php8.3-cli", installed_version="8.3.37-5", available_version="8.3.38-1",
+                              origin="trixie"),
+                PendingUpdate(system_id=s.id, package="openssl", installed_version="3.5.1-1", available_version="3.5.1-2",
+                              origin="Debian:13.2/stable")])
+    db.commit()
+    page = client.get(f"/systems/{s.id}").text
+    assert "1 Update aus Fremdquellen" in page and "nicht bewertbar" in page and "nur Sicherheitsupdates" in page
+    assert "Fremdquellen ohne CVE-Bewertung" in client.get("/").text
