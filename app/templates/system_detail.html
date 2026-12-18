@@ -36,6 +36,20 @@
   </dl>
 </section>
 
+<section class="card">
+  <h2>Patchen und Wartung</h2>
+  <dl class="kv">
+    <dt>Patch-Klasse</dt><dd><span class="badge pc-{{ s.patch_class }}">{{ s.patch_class }}</span> <span class="muted small">{{ PATCH_CLASSES[s.patch_class] }}</span></dd>
+    <dt>Wartungsfenster</dt><dd>{% if s.maintenance_window %}{{ s.maintenance_window.name }} · {{ s.maintenance_window|window_text }}{% if not s.maintenance_window.active %} <span class="muted">(inaktiv)</span>{% endif %}{% else %}–{% endif %}</dd>
+    <dt>Nächster Termin</dt><dd>{% if next_window %}{{ next_window[0]|dt }} bis {{ next_window[1]|dt }}{% else %}–{% endif %}</dd>
+    <dt>Umfang / Neustart</dt><dd>{{ PATCH_SCOPES[s.patch_scope] }} · {{ REBOOT_POLICIES[s.reboot_policy] }}</dd>
+    <dt>Freigabe nötig</dt><dd>{{ 'ja' if s.approval_required else 'nein' }}</dd>
+    <dt>Snapshot vorher</dt><dd>{% if s.snapshot_before %}ja (Proxmox-VMID {{ s.proxmox_vmid }}){% else %}nein{% endif %}</dd>
+    {% if s.patch_hooks %}<dt>Zusatzschritte</dt><dd>{% for h in s.patch_hooks.split(',') %}{{ PATCH_HOOKS.get(h, h) }}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>{% endif %}
+    <dt>Ankündigung</dt><dd>{% if s.notify_emails %}{{ s.notify_emails }} · {{ s.notify_lead_hours }} h vorher{% else %}–{% endif %}</dd>
+  </dl>
+</section>
+
 {% if user.is_admin %}
 <section class="card">
   <h2>Meine Zugangsdaten</h2>
@@ -103,6 +117,36 @@
   </table>
   </details>
   {% else %}<p class="muted">Keine ausstehenden Updates bekannt.</p>{% endif %}
+</section>
+
+<section class="card" id="patch-historie">
+  <div class="head">
+    <h2>Patch-Historie ({{ hist_total }} Paketänderungen)</h2>
+    <form method="get" action="/systems/{{ s.id }}/patch-history.csv" class="form row small">
+      <label>von <input type="date" name="von"></label>
+      <label>bis <input type="date" name="bis"></label>
+      <button class="btn">CSV-Nachweis</button>
+    </form>
+  </div>
+  <p class="muted small">Durchgeführte Updates laut {{ 'Vergleich der rpm-Paketliste zwischen zwei Scans' if s.os_id in ('rhel', 'rocky', 'almalinux', 'centos', 'ol', 'fedora') else 'apt-Historie des Systems (Debian/Ubuntu) bzw. Vergleich der rpm-Paketliste (RHEL-Familie)' if not s.os_id else 'apt-Historie des Systems' }}, auch wenn sie außerhalb des Portals eingespielt wurden. Wird bei jedem Scan ergänzt.</p>
+  {% if history %}
+  {% for g in history %}
+  <details {{ 'open' if loop.index <= 2 }}>
+    <summary><strong>{{ g.ts|dt }}</strong> · {{ g.entries|length }} Paket{{ 'e' if g.entries|length != 1 }}
+      {% if g.requested_by %} · {{ g.requested_by }}{% endif %}
+      {% set cves = [] %}{% for e in g.entries %}{% for c in hist_cves[e.id] %}{% if c not in cves %}{% set _ = cves.append(c) %}{% endif %}{% endfor %}{% endfor %}
+      {% if cves %} · <span class="state ok">{{ cves|length }} CVE{{ 's' if cves|length != 1 }} behoben</span>{% endif %}
+      {% if g.via_portal %} · <span class="badge">Portal</span>{% endif %}</summary>
+    {% if g.command %}<p class="mono small muted">{{ g.command }}</p>{% endif %}
+    <table class="tbl small">
+      <thead><tr><th>Aktion</th><th>Paket</th><th>Version alt</th><th>Version neu</th><th>Behobene CVEs</th></tr></thead>
+      <tbody>{% for e in g.entries %}<tr><td>{{ HIST_ACTIONS.get(e.action, e.action) }}</td><td class="mono">{{ e.package }}</td><td class="mono">{{ e.old_version }}</td><td class="mono">{{ e.new_version }}</td>
+        <td>{% for c in hist_cves[e.id] %}<a href="/cves/{{ c }}">{{ c }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}</tbody>
+    </table>
+  </details>
+  {% endfor %}
+  {% if hist_total > 300 %}<p class="muted small">Angezeigt werden die letzten 300 Änderungen. Der CSV-Export enthält alle.</p>{% endif %}
+  {% else %}<p class="muted">Noch keine Einträge. Die Historie wird beim nächsten Scan eingelesen.</p>{% endif %}
 </section>
 
 <section class="card" id="verlauf">

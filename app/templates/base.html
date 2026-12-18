@@ -14,6 +14,7 @@
     <a href="/" class="{{ 'active' if request.url.path == '/' }}">Dashboard</a>
     <a href="/systems" class="{{ 'active' if request.url.path.startswith('/systems') }}">Systeme</a>
     <a href="/findings" class="{{ 'active' if request.url.path.startswith('/findings') or request.url.path.startswith('/cves') }}">Findings</a>
+    <a href="/maintenance" class="{{ 'active' if request.url.path.startswith('/maintenance') }}">Wartung</a>
     <a href="/scans" class="{{ 'active' if request.url.path.startswith('/scans') }}">Scans</a>
     <a href="/audit" class="{{ 'active' if request.url.path.startswith('/audit') }}">Audit-Log</a>
   </nav>

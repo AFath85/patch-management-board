@@ -29,6 +29,41 @@
     <label class="check"><input type="checkbox" name="scan_enabled" {{ 'checked' if s.scan_enabled }}> Täglich scannen (nur Linux im MVP)</label>
     <label class="check"><input type="checkbox" name="internet_exposed" {{ 'checked' if s.internet_exposed }}> Aus dem Internet erreichbar (hebt Priorität um eine Stufe)</label>
   </fieldset>
+  <fieldset>
+    <legend>Patchen und Wartung</legend>
+    <div class="grid2">
+      <label>Patch-Klasse
+        <select name="patch_class" id="patch_class">{% for k, v in PATCH_CLASSES.items() %}<option value="{{ k }}" {{ 'selected' if s.patch_class == k }}>{{ v }}</option>{% endfor %}</select>
+      </label>
+      <label>Wartungsfenster
+        <select name="maintenance_window_id">
+          <option value="">– keins –</option>
+          {% for w in windows %}<option value="{{ w.id }}" {{ 'selected' if s.maintenance_window_id == w.id }}>{{ w.name }} ({{ w|window_text }}){{ '' if w.active else ' – inaktiv' }}</option>{% endfor %}
+        </select>
+        <span class="muted small">{% if not windows %}Noch keine Fenster angelegt. {% endif %}<a href="/maintenance">Wartungsfenster verwalten</a>. Pflicht bei kritischen Systemen.</span>
+      </label>
+      <label>Umfang
+        <select name="patch_scope">{% for k, v in PATCH_SCOPES.items() %}<option value="{{ k }}" {{ 'selected' if s.patch_scope == k }}>{{ v }}</option>{% endfor %}</select>
+      </label>
+      <label>Neustart
+        <select name="reboot_policy">{% for k, v in REBOOT_POLICIES.items() %}<option value="{{ k }}" {{ 'selected' if s.reboot_policy == k }}>{{ v }}</option>{% endfor %}</select>
+      </label>
+      <label class="check"><input type="checkbox" name="approval_required" {{ 'checked' if s.approval_required }}> Freigabe vor jedem Lauf nötig (bei „kritisch“ immer)</label>
+      <span></span>
+      <label class="check"><input type="checkbox" name="snapshot_before" {{ 'checked' if s.snapshot_before }}> Proxmox-Snapshot vor dem Patchen</label>
+      <label>Proxmox-VMID <input name="proxmox_vmid" type="number" min="100" value="{{ s.proxmox_vmid or '' }}" placeholder="z. B. 105"></label>
+    </div>
+    <p class="muted small">Zusätzliche Schritte beim Patchen:</p>
+    {% set hooks = (s.patch_hooks or '').split(',') %}
+    {% for k, v in PATCH_HOOKS.items() %}
+      <label class="check"><input type="checkbox" name="patch_hooks" value="{{ k }}" {{ 'checked' if k in hooks }}> {{ v }}</label>
+    {% endfor %}
+    <div class="grid2">
+      <label>Vorab benachrichtigen (Mailadressen, durch Komma getrennt) <input name="notify_emails" value="{{ s.notify_emails or '' }}" placeholder="team-labor@firma.de, it@firma.de"></label>
+      <label>Vorlauf der Ankündigung in Stunden <input name="notify_lead_hours" type="number" min="0" max="336" value="{{ s.notify_lead_hours }}"></label>
+    </div>
+    <p class="muted small">Automatisches Patchen folgt im nächsten Ausbauschritt. Die Einstellungen werden schon jetzt gespeichert und im Audit-Log protokolliert.</p>
+  </fieldset>
   <label>Verantwortlich / Kontakt <input name="owner_contact" maxlength="255" value="{{ s.owner_contact or '' }}"></label>
   <label>Notizen <textarea name="notes" rows="3">{{ s.notes or '' }}</textarea></label>
   <div class="actions">

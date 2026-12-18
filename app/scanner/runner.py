@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -15,6 +17,7 @@ from ..models import DailyStat, Finding, PendingUpdate, ScanRun, System, Vulnera
 from ..priority import base_priority, due_date, system_priority
 from . import debver
 from .enrich import enrich_vulnerabilities, http_client, osv_details, osv_querybatch
+from .history import diff_rpm, load_snapshot, parse_apt_history, rpm_snapshot, store_history
 from .linux import HostKeyMismatch, ScanError, ScanResult, scan_host
 
 log = logging.getLogger(__name__)
@@ -101,6 +104,25 @@ def store_updates(db: Session, system: System, result: ScanResult) -> None:
             db.delete(row)
 
 
+def record_history(db: Session, system: System, result: ScanResult) -> int:
+    """Übernimmt durchgeführte Paketänderungen in die Patch-Historie und merkt sich den Paketstand."""
+    scan_time = now()
+    if result.family == "debian":
+        changes = parse_apt_history(result.apt_history, ZoneInfo(settings.timezone))
+        snap = {p: [v] for p, (_, v) in result.installed.items()}
+    elif result.family == "rhel":
+        old = load_snapshot(system)
+        changes = diff_rpm(old, result.rpm_packages, scan_time) if old is not None else []
+        snap = rpm_snapshot(result.rpm_packages)
+    else:
+        return 0
+    source_of = {p: src for p, (src, _) in result.installed.items()}
+    n = store_history(db, system, changes, source_of)
+    if snap:
+        system.installed_snapshot = json.dumps(snap, separators=(",", ":"), sort_keys=True)
+    return n
+
+
 def upsert_vulnerability(db: Session, c: Candidate) -> Vulnerability:
     v = db.get(Vulnerability, c.cve_id)
     if v is None:
@@ -184,6 +206,7 @@ async def _scan_all(systems: list[dict]) -> dict[int, ScanResult | Exception]:
                     s["address"], s["port"], settings.scan_ssh_user, settings.scan_ssh_key_path,
                     expected_fingerprint=s["fp"], use_sudo=settings.scan_use_sudo,
                     refresh_index=settings.scan_refresh_package_index, timeout=settings.scan_timeout_seconds,
+                    full_history=s.get("full_history", False),
                 ), timeout=settings.scan_timeout_seconds + 60)
             except Exception as exc:  # noqa: BLE001
                 out[s["id"]] = exc
@@ -203,7 +226,8 @@ def run_scan(db: Session, trigger: str = "zeitplan", system_ids: list[int] | Non
     if system_ids:
         q = q.where(System.id.in_(system_ids))
     systems = list(db.execute(q).scalars())
-    targets = [{"id": s.id, "address": s.address, "port": s.ssh_port, "fp": s.ssh_host_key_fingerprint} for s in systems]
+    targets = [{"id": s.id, "address": s.address, "port": s.ssh_port, "fp": s.ssh_host_key_fingerprint,
+                "full_history": not s.installed_snapshot} for s in systems]
     results = (scan_fn or (lambda t: asyncio.run(_scan_all(t))))(targets)
 
     all_cves: set[str] = set()
@@ -229,6 +253,12 @@ def run_scan(db: Session, trigger: str = "zeitplan", system_ids: list[int] | Non
                 s.kernel, s.reboot_required = res.kernel, res.reboot_required
                 store_updates(db, s, res)
                 try:
+                    hist_new = record_history(db, s, res)
+                except Exception as exc:  # noqa: BLE001 - Historie darf den Scan nicht blockieren
+                    log.exception("Patch-Historie für %s fehlgeschlagen", s.name)
+                    res.warnings.append(f"Patch-Historie konnte nicht ausgewertet werden: {exc}")
+                    hist_new = 0
+                try:
                     cands = candidates_debian(db, res, osv_client) if res.family == "debian" else candidates_rhel(res)
                 except Exception as exc:  # noqa: BLE001
                     # Updates sind erfasst, aber ohne CVE-Zuordnung. Findings bleiben unverändert,
@@ -248,7 +278,8 @@ def run_scan(db: Session, trigger: str = "zeitplan", system_ids: list[int] | Non
                                  f"{new} neu, {resolved} behoben" + (" | " + "; ".join(res.warnings) if res.warnings else ""))
                 audit.log_event(db, "scan.system", system=s, commit=False, details={
                     "status": "ok", "updates": len(res.updates), "cves": len({c.cve_id for c in cands}),
-                    "neu": new, "behoben": resolved, "neustart_noetig": res.reboot_required, "ausgeloest_von": actor})
+                    "neu": new, "behoben": resolved, "neustart_noetig": res.reboot_required, "ausgeloest_von": actor,
+                    "historie_neu": hist_new})
             except Exception as exc:  # noqa: BLE001
                 log.exception("Auswertung für %s fehlgeschlagen", s.name)
                 s.last_scan_status = "fehler"

@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import logging
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,8 +27,11 @@ from .config import settings
 from .crypto import CryptoError, build_aad, get_wrapper, seal, unseal, Sealed
 from .db import get_db
 from .guacamole import GuacamoleConfigError, build_launch_url
-from .models import (OS_FAMILIES, PRIORITIES, PROTECTION_NEEDS, AuditEvent, Credential, DailyStat, Finding, Job,
-                     PendingUpdate, ScanRun, System, User, Vulnerability)
+from .maintenance import describe as describe_window, next_window, parse_hhmm
+from .models import (OS_FAMILIES, PATCH_CLASSES, PATCH_HOOKS, PATCH_SCOPES, PRIORITIES, PROTECTION_NEEDS,
+                     REBOOT_POLICIES, WEEKDAYS, AuditEvent, ChangeFreeze, Credential, DailyStat, Finding, Job,
+                     MaintenanceWindow, PatchHistoryEntry, PendingUpdate, ScanRun, System, User, Vulnerability)
+from .scanner.history import fixed_cves
 from .priority import rank
 
 log = logging.getLogger("portal")
@@ -62,6 +66,9 @@ templates.env.filters["d"] = lambda dt: fmt_dt(dt, False)
 templates.env.filters["num"] = lambda x, n=1: "–" if x is None else f"{x:.{n}f}".replace(".", ",")
 templates.env.filters["pct"] = lambda x: "–" if x is None else f"{x * 100:.1f} %".replace(".", ",")
 templates.env.filters["fromjson"] = lambda s: json.loads(s or "{}")
+templates.env.filters["window_text"] = lambda w: describe_window(w) if w else "–"
+templates.env.globals.update(PATCH_CLASSES=PATCH_CLASSES, PATCH_SCOPES=PATCH_SCOPES, REBOOT_POLICIES=REBOOT_POLICIES,
+                             PATCH_HOOKS=PATCH_HOOKS, WEEKDAYS=WEEKDAYS)
 templates.env.globals.update(PRIORITIES=PRIORITIES, PROTECTION_NEEDS=PROTECTION_NEEDS, OS_FAMILIES=OS_FAMILIES,
                              ACTION_LABELS=audit.ACTION_LABELS, ROLE_LABEL=ROLE_LABEL, auth_mode=settings.auth_mode,
                              aware=aware)
@@ -280,10 +287,12 @@ def systems_list(request: Request, user: CurrentUser = Depends(require_reader), 
                                    .where(Finding.resolved_at.is_(None)).group_by(Finding.system_id, Finding.priority)):
         sys_counts.setdefault(sid, {})[prio] = n
     upd = dict(db.execute(select(PendingUpdate.system_id, func.count()).group_by(PendingUpdate.system_id)).all())
-    return render(request, "systems.html", user, systems=systems, sys_counts=sys_counts, upd=upd)
+    freezes, now_utc = _freezes(db), datetime.now(timezone.utc)
+    windows = {s.id: next_window(s.maintenance_window, now_utc, TZ, freezes) for s in systems}
+    return render(request, "systems.html", user, systems=systems, sys_counts=sys_counts, upd=upd, windows=windows)
 
 
-def _system_from_form(s: System, form) -> dict:
+def _system_from_form(s: System, form, db: Session) -> dict:
     changes = {}
 
     def setf(attr, val):
@@ -316,14 +325,66 @@ def _system_from_form(s: System, form) -> dict:
     setf("protection_need", prot)
     setf("owner_contact", (form.get("owner_contact") or "").strip()[:255])
     setf("notes", (form.get("notes") or "").strip())
+
+    # Patch-Steuerung
+    patch_class = form.get("patch_class", "manuell")
+    scope = form.get("patch_scope", "sicherheit")
+    reboot = form.get("reboot_policy", "ankuendigen")
+    if patch_class not in PATCH_CLASSES or scope not in PATCH_SCOPES or reboot not in REBOOT_POLICIES:
+        raise HTTPException(400, "Ungültige Auswahl bei der Patch-Steuerung.")
+    window_id = None
+    if form.get("maintenance_window_id"):
+        try:
+            window_id = int(form.get("maintenance_window_id"))
+        except ValueError:
+            raise HTTPException(400, "Ungültiges Wartungsfenster.")
+        if not db.get(MaintenanceWindow, window_id):
+            raise HTTPException(400, "Wartungsfenster existiert nicht.")
+    if patch_class == "kritisch" and not window_id:
+        raise HTTPException(400, "Kritische Systeme brauchen ein Wartungsfenster.")
+    vmid_raw = (form.get("proxmox_vmid") or "").strip()
+    try:
+        vmid = int(vmid_raw) if vmid_raw else None
+        lead = int(form.get("notify_lead_hours") or 24)
+    except ValueError:
+        raise HTTPException(400, "Proxmox-VMID und Vorlauf müssen Zahlen sein.")
+    snapshot = form.get("snapshot_before") == "on"
+    if snapshot and vmid is None:
+        raise HTTPException(400, "Für einen Snapshot vor dem Patchen wird die Proxmox-VMID benötigt.")
+    hooks = ",".join(h for h in PATCH_HOOKS if h in form.getlist("patch_hooks"))
+    emails = ", ".join(e.strip() for e in re.split(r"[,;\s]+", form.get("notify_emails") or "") if e.strip())
+    for e in emails.split(", ") if emails else []:
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", e):
+            raise HTTPException(400, f"Ungültige Mailadresse: {e}")
+    setf("patch_class", patch_class)
+    setf("maintenance_window_id", window_id)
+    setf("patch_scope", scope)
+    setf("reboot_policy", reboot)
+    # Kritische Systeme werden immer nur nach Freigabe gepatcht
+    setf("approval_required", True if patch_class == "kritisch" else form.get("approval_required") == "on")
+    setf("snapshot_before", snapshot)
+    setf("proxmox_vmid", vmid)
+    setf("patch_hooks", hooks)
+    setf("notify_emails", emails)
+    setf("notify_lead_hours", max(0, min(lead, 336)))
     return changes
 
 
+def _windows(db: Session) -> list[MaintenanceWindow]:
+    return list(db.execute(select(MaintenanceWindow).order_by(MaintenanceWindow.name)).scalars())
+
+
+def _freezes(db: Session) -> list[ChangeFreeze]:
+    return list(db.execute(select(ChangeFreeze).order_by(ChangeFreeze.start_date)).scalars())
+
+
 @app.get("/systems/new")
-def system_new(request: Request, user: CurrentUser = Depends(require_owner)):
-    return render(request, "system_form.html", user, s=System(ssh_enabled=True, ssh_port=22, rdp_port=3389,
-                                                              scan_enabled=True, os_family="linux",
-                                                              protection_need="normal"), is_new=True)
+def system_new(request: Request, user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db)):
+    return render(request, "system_form.html", user, s=System(
+        ssh_enabled=True, ssh_port=22, rdp_port=3389, scan_enabled=True, os_family="linux", protection_need="normal",
+        patch_class="manuell", patch_scope="sicherheit", reboot_policy="ankuendigen", approval_required=True,
+        snapshot_before=False, patch_hooks="", notify_emails="", notify_lead_hours=24), is_new=True,
+        windows=_windows(db))
 
 
 @app.post("/systems/new")
@@ -331,7 +392,7 @@ async def system_create(request: Request, user: CurrentUser = Depends(require_ow
                         _=Depends(verify_csrf)):
     form = await request.form()
     s = System()
-    changes = _system_from_form(s, form)
+    changes = _system_from_form(s, form, db)
     db.add(s)
     try:
         db.flush()
@@ -366,14 +427,35 @@ def system_detail(system_id: int, request: Request, user: CurrentUser = Depends(
     events = list(db.execute(select(AuditEvent).where(AuditEvent.system_id == s.id)
                              .order_by(AuditEvent.id.desc()).limit(50)).scalars())
     jobs = list(db.execute(select(Job).where(Job.system_id == s.id).order_by(Job.id.desc()).limit(5)).scalars())
+    nxt = next_window(s.maintenance_window, datetime.now(timezone.utc), TZ, _freezes(db))
+    history = list(db.execute(select(PatchHistoryEntry).where(PatchHistoryEntry.system_id == s.id)
+                              .order_by(PatchHistoryEntry.ts.desc(), PatchHistoryEntry.package).limit(300)).scalars())
+    resolved = list(db.execute(select(Finding).where(Finding.system_id == s.id, Finding.resolved_at.is_not(None)))
+                    .scalars())
+    hist_cves = {h.id: fixed_cves(h, resolved) for h in history}
+    hist_total = db.execute(select(func.count()).select_from(PatchHistoryEntry)
+                            .where(PatchHistoryEntry.system_id == s.id)).scalar_one()
     return render(request, "system_detail.html", user, s=s, findings=findings, updates=updates,
-                  creds={c.protocol: c for c in creds}, events=events, jobs=jobs, show=show)
+                  creds={c.protocol: c for c in creds}, events=events, jobs=jobs, show=show, next_window=nxt,
+                  history=_group_history(history), hist_cves=hist_cves, hist_total=hist_total)
+
+
+def _group_history(entries: list[PatchHistoryEntry]) -> list[dict]:
+    """Fasst Einträge zu Vorgängen (gleicher Zeitpunkt/Transaktion) zusammen."""
+    groups: list[dict] = []
+    for e in entries:
+        if groups and groups[-1]["key"] == e.transaction_key:
+            groups[-1]["entries"].append(e)
+        else:
+            groups.append({"key": e.transaction_key, "ts": e.ts, "source": e.source, "requested_by": e.requested_by,
+                           "command": e.command, "via_portal": e.via_portal, "entries": [e]})
+    return groups
 
 
 @app.get("/systems/{system_id}/edit")
 def system_edit(system_id: int, request: Request, user: CurrentUser = Depends(require_owner),
                 db: Session = Depends(get_db)):
-    return render(request, "system_form.html", user, s=_get_system(db, system_id), is_new=False)
+    return render(request, "system_form.html", user, s=_get_system(db, system_id), is_new=False, windows=_windows(db))
 
 
 @app.post("/systems/{system_id}/edit")
@@ -382,7 +464,7 @@ async def system_update(system_id: int, request: Request, user: CurrentUser = De
     s = _get_system(db, system_id)
     form = await request.form()
     old_address = s.address
-    changes = _system_from_form(s, form)
+    changes = _system_from_form(s, form, db)
     if s.address != old_address:
         s.ssh_host_key_fingerprint = ""  # neue Adresse: Hostschlüssel neu lernen
     try:
@@ -639,3 +721,189 @@ def scans_run(request: Request, kind: str = Form(...), user: CurrentUser = Depen
     audit.log_event(db, "job.queue", details={"auftrag": job.id, "art": kind}, **actor_kwargs(user, request))
     flash(request, "Auftrag eingereiht.")
     return redirect("/scans")
+
+
+# ---------------- Wartungsfenster und Sperrzeiten ----------------
+
+@app.get("/maintenance")
+def maintenance(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db),
+                edit: int | None = None):
+    windows, freezes = _windows(db), _freezes(db)
+    now_utc = datetime.now(timezone.utc)
+    from .maintenance import occurrences
+    upcoming = {w.id: occurrences(w, now_utc, TZ, freezes, limit=3) for w in windows}
+    editing = db.get(MaintenanceWindow, edit) if edit else None
+    return render(request, "maintenance.html", user, windows=windows, freezes=freezes, upcoming=upcoming,
+                  editing=editing, today=datetime.now(TZ).date())
+
+
+def _window_from_form(w: MaintenanceWindow, form) -> dict:
+    name = (form.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "Name ist ein Pflichtfeld.")
+    days = sorted({int(d) for d in form.getlist("weekdays") if d.isdigit() and 0 <= int(d) <= 6})
+    if not days:
+        raise HTTPException(400, "Mindestens einen Wochentag wählen.")
+    try:
+        start = parse_hhmm(form.get("start_time") or "")
+        duration = int(form.get("duration_minutes") or 0)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc) if "HH:MM" in str(exc) else "Dauer muss eine Zahl sein.")
+    if not 15 <= duration <= 24 * 60:
+        raise HTTPException(400, "Dauer zwischen 15 und 1440 Minuten wählen.")
+    new = {"name": name[:120], "weekdays": ",".join(map(str, days)), "start_time": start.strftime("%H:%M"),
+           "duration_minutes": duration, "active": form.get("active") == "on",
+           "description": (form.get("description") or "").strip()}
+    changes = {}
+    for k, v in new.items():
+        if getattr(w, k) != v:
+            changes[k] = {"alt": getattr(w, k), "neu": v}
+            setattr(w, k, v)
+    return changes
+
+
+@app.post("/maintenance/windows")
+async def window_save(request: Request, user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db),
+                      _=Depends(verify_csrf)):
+    form = await request.form()
+    wid = form.get("id")
+    w = db.get(MaintenanceWindow, int(wid)) if wid and wid.isdigit() else MaintenanceWindow()
+    if w is None:
+        raise HTTPException(404, "Wartungsfenster nicht gefunden.")
+    is_new = w.id is None
+    changes = _window_from_form(w, form)
+    if is_new:
+        db.add(w)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, "Ein Wartungsfenster mit diesem Namen existiert bereits.")
+    if changes:
+        audit.log_event(db, "maintenance.create" if is_new else "maintenance.update",
+                        details={"fenster": w.name, **({k: v["neu"] for k, v in changes.items()} if is_new else changes)},
+                        **actor_kwargs(user, request))
+    else:
+        db.commit()
+    flash(request, f"Wartungsfenster {w.name} gespeichert.")
+    return redirect("/maintenance")
+
+
+@app.post("/maintenance/windows/{window_id}/delete")
+def window_delete(window_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                  db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    w = db.get(MaintenanceWindow, window_id)
+    if not w:
+        raise HTTPException(404, "Wartungsfenster nicht gefunden.")
+    crit = [s.name for s in w.systems if s.patch_class == "kritisch"]
+    if crit:
+        raise HTTPException(400, "Wird noch von kritischen Systemen genutzt: " + ", ".join(crit))
+    name, affected = w.name, [s.name for s in w.systems]
+    for s in w.systems:
+        s.maintenance_window_id = None
+    db.delete(w)
+    db.flush()
+    audit.log_event(db, "maintenance.delete", details={"fenster": name, "systeme_ohne_fenster": affected},
+                    **actor_kwargs(user, request))
+    flash(request, f"Wartungsfenster {name} gelöscht.")
+    return redirect("/maintenance")
+
+
+@app.post("/maintenance/freezes")
+def freeze_create(request: Request, name: str = Form(...), start_date: str = Form(...), end_date: str = Form(...),
+                  user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    from datetime import date as _date
+    try:
+        sd, ed = _date.fromisoformat(start_date), _date.fromisoformat(end_date)
+    except ValueError:
+        raise HTTPException(400, "Ungültiges Datum.")
+    if ed < sd:
+        raise HTTPException(400, "Ende liegt vor dem Beginn.")
+    f = ChangeFreeze(name=name.strip()[:120] or "Sperrzeit", start_date=sd, end_date=ed)
+    db.add(f)
+    db.flush()
+    audit.log_event(db, "freeze.create", details={"name": f.name, "von": sd.isoformat(), "bis": ed.isoformat()},
+                    **actor_kwargs(user, request))
+    flash(request, f"Sperrzeit {f.name} angelegt.")
+    return redirect("/maintenance")
+
+
+@app.post("/maintenance/freezes/{freeze_id}/delete")
+def freeze_delete(freeze_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                  db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    f = db.get(ChangeFreeze, freeze_id)
+    if not f:
+        raise HTTPException(404, "Sperrzeit nicht gefunden.")
+    details = {"name": f.name, "von": f.start_date.isoformat(), "bis": f.end_date.isoformat()}
+    db.delete(f)
+    db.flush()
+    audit.log_event(db, "freeze.delete", details=details, **actor_kwargs(user, request))
+    flash(request, "Sperrzeit gelöscht.")
+    return redirect("/maintenance")
+
+
+# ---------------- Patch-Historie (ISMS-Nachweis) ----------------
+
+_HIST_ACTIONS = {"upgrade": "Aktualisiert", "install": "Installiert", "remove": "Entfernt", "downgrade": "Zurückgestuft",
+                 "reinstall": "Neu installiert"}
+templates.env.globals.update(HIST_ACTIONS=_HIST_ACTIONS)
+
+
+def _history_csv(db: Session, system_ids: list[int] | None, since: datetime | None, until: datetime | None) -> str:
+    q = select(PatchHistoryEntry, System).join(System, System.id == PatchHistoryEntry.system_id)
+    if system_ids:
+        q = q.where(PatchHistoryEntry.system_id.in_(system_ids))
+    if since:
+        q = q.where(PatchHistoryEntry.ts >= since)
+    if until:
+        q = q.where(PatchHistoryEntry.ts < until)
+    q = q.order_by(System.name, PatchHistoryEntry.ts, PatchHistoryEntry.package)
+    rows = db.execute(q).all()
+    sids = {s.id for _, s in rows}
+    resolved: dict[int, list[Finding]] = {}
+    if sids:
+        for f in db.execute(select(Finding).where(Finding.system_id.in_(sids), Finding.resolved_at.is_not(None))).scalars():
+            resolved.setdefault(f.system_id, []).append(f)
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["system", "adresse", "patch_klasse", "zeitpunkt", "aktion", "paket", "quellpaket", "version_alt",
+                "version_neu", "behobene_cves", "ausgeloest_von", "befehl", "quelle", "ueber_portal", "erfasst_am"])
+    for e, s in rows:
+        w.writerow([s.name, s.address, s.patch_class, fmt_dt(e.ts), _HIST_ACTIONS.get(e.action, e.action), e.package,
+                    e.source_package, e.old_version, e.new_version, " ".join(fixed_cves(e, resolved.get(s.id, []))),
+                    e.requested_by, e.command, e.source, "ja" if e.via_portal else "nein", fmt_dt(e.imported_at)])
+    return "\ufeff" + buf.getvalue()
+
+
+def _parse_day(value: str, end: bool = False) -> datetime | None:
+    if not value:
+        return None
+    from datetime import date as _date
+    try:
+        d = _date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(400, "Datum bitte als JJJJ-MM-TT angeben.")
+    if end:
+        d += timedelta(days=1)
+    return datetime.combine(d, datetime.min.time(), tzinfo=TZ).astimezone(timezone.utc)
+
+
+def _csv_response(data: str, fname: str) -> StreamingResponse:
+    return StreamingResponse(iter([data]), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.get("/systems/{system_id}/patch-history.csv")
+def system_history_csv(system_id: int, request: Request, user: CurrentUser = Depends(require_reader),
+                       db: Session = Depends(get_db), von: str = "", bis: str = ""):
+    s = _get_system(db, system_id)
+    data = _history_csv(db, [s.id], _parse_day(von), _parse_day(bis, end=True))
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", s.name)
+    return _csv_response(data, f"patch-historie-{safe}-{datetime.now(TZ).strftime('%Y%m%d')}.csv")
+
+
+@app.get("/patch-history.csv")
+def history_csv(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db),
+                von: str = "", bis: str = ""):
+    data = _history_csv(db, None, _parse_day(von), _parse_day(bis, end=True))
+    return _csv_response(data, f"patch-historie-alle-{datetime.now(TZ).strftime('%Y%m%d')}.csv")

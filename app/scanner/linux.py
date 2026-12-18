@@ -54,6 +54,8 @@ class ScanResult:
     installed: dict[str, tuple[str, str]] = field(default_factory=dict)  # paket -> (quellpaket, version)
     vendor_cves: list[VendorCve] = field(default_factory=list)
     host_key_fingerprint: str = ""
+    apt_history: str = ""  # Rohtext aus /var/log/apt/history.log*
+    rpm_packages: list[tuple[str, str, int]] = field(default_factory=list)  # (name, version, installtime)
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -169,7 +171,7 @@ def parse_rpm_qa(text: str) -> dict[str, str]:
     out = {}
     for line in text.splitlines():
         if "\t" in line:
-            n, v = line.split("\t", 1)
+            n, v = line.split("\t", 2)[:2]
             v = v.replace("(none):", "")
             out[n] = v[2:] if v.startswith("0:") else v
     return out
@@ -186,7 +188,8 @@ async def _run(conn: asyncssh.SSHClientConnection, cmd: str, check: bool = False
 
 
 async def scan_host(address: str, port: int, username: str, key_path: str, expected_fingerprint: str = "",
-                    use_sudo: bool = True, refresh_index: bool = True, timeout: int = 600) -> ScanResult:
+                    use_sudo: bool = True, refresh_index: bool = True, timeout: int = 600,
+                    full_history: bool = False) -> ScanResult:
     try:
         key = asyncssh.read_private_key(key_path)
     except Exception as exc:  # noqa: BLE001
@@ -235,6 +238,14 @@ async def scan_host(address: str, port: int, username: str, key_path: str, expec
                 u.source_package = r.installed.get(u.package, (u.package, ""))[0]
             rc, _, _ = await _run(conn, "test -f /var/run/reboot-required")
             r.reboot_required = rc == 0
+            # Patch-Historie. Beim ersten Mal auch ältere, rotierte Dateien.
+            pattern = "/var/log/apt/history.log.*.gz" if full_history else "/var/log/apt/history.log.1.gz"
+            rc, out, _ = await _run(conn, "cat /var/log/apt/history.log 2>/dev/null; "
+                                          f"for f in {pattern}; do [ -r \"$f\" ] && zcat \"$f\"; done; true")
+            r.apt_history = out
+            if not out.strip():
+                r.warnings.append("apt-Historie (/var/log/apt/history.log) leer oder nicht lesbar. Falls nicht lesbar: "
+                                  "Scan-Konto in die Gruppe adm aufnehmen (usermod -aG adm patchscan).")
 
         elif r.family == "rhel":
             refresh = "--refresh " if refresh_index else ""
@@ -242,8 +253,11 @@ async def scan_host(address: str, port: int, username: str, key_path: str, expec
             if rc not in (0, 100):
                 raise ScanError(f"dnf check-update fehlgeschlagen ({rc}): {err.strip()[:300]}")
             available = parse_dnf_check_update(out)
-            _, out, _ = await _run(conn, "rpm -qa --qf '%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n'", check=True)
+            _, out, _ = await _run(conn, "rpm -qa --qf '%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{INSTALLTIME}\\n'",
+                                   check=True)
             installed = parse_rpm_qa(out)
+            from .history import parse_rpm_list
+            r.rpm_packages = parse_rpm_list(out)
             r.installed = {n: (n, v) for n, v in installed.items()}
             rc, out, err = await _run(conn, f"LC_ALL=C {sudo}dnf -q updateinfo list --with-cve --available", timeout=timeout)
             if rc != 0:

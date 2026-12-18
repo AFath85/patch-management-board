@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import (
     Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, Index,
 )
+from sqlalchemy.sql.expression import false, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -18,6 +19,25 @@ def utcnow() -> datetime:
 PRIORITIES = ["kritisch", "hoch", "mittel", "niedrig"]
 PROTECTION_NEEDS = ["normal", "hoch", "sehr_hoch"]
 OS_FAMILIES = ["linux", "windows", "sonstiges"]
+
+# Patch-Steuerung pro System
+PATCH_CLASSES = {
+    "unkritisch": "unkritisch (kurze Auszeit jederzeit vertretbar, automatisch im Fenster)",
+    "kritisch": "kritisch (nur nach Freigabe im Wartungsfenster)",
+    "manuell": "manuell (keine Automatik, nur Scan und Nachweis)",
+}
+PATCH_SCOPES = {"sicherheit": "nur Sicherheitsupdates", "alle": "alle Updates"}
+REBOOT_POLICIES = {
+    "auto": "automatisch neu starten, wenn nötig",
+    "ankuendigen": "nur ankündigen, Neustart manuell",
+    "nie": "nie neu starten",
+}
+# Vor-/Nach-Schritte (spätere Ansible-Rollen)
+PATCH_HOOKS = {
+    "vmware_suspend": "VMware-Workstation-VMs der Nutzer vorher suspendieren",
+    "nextcloud_app": "Nextcloud-Anwendung aktualisieren (Wartungsmodus, Updater, occ)",
+}
+WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
 
 class User(Base):
@@ -60,9 +80,82 @@ class System(Base):
     kernel: Mapped[str] = mapped_column(String(120), default="")
     reboot_required: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # Patch-Steuerung
+    patch_class: Mapped[str] = mapped_column(String(20), default="manuell", server_default="manuell")
+    maintenance_window_id: Mapped[int | None] = mapped_column(
+        ForeignKey("maintenance_windows.id", ondelete="SET NULL"), nullable=True)
+    patch_scope: Mapped[str] = mapped_column(String(20), default="sicherheit", server_default="sicherheit")
+    reboot_policy: Mapped[str] = mapped_column(String(20), default="ankuendigen", server_default="ankuendigen")
+    approval_required: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    snapshot_before: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    proxmox_vmid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    patch_hooks: Mapped[str] = mapped_column(String(255), default="", server_default="")  # kommagetrennt
+    notify_emails: Mapped[str] = mapped_column(Text, default="", server_default="")
+    notify_lead_hours: Mapped[int] = mapped_column(Integer, default=24, server_default="24")
+    # Paketstand des letzten Scans als JSON {paket: version}; Basis für den Vergleich bei rpm-Systemen
+    installed_snapshot: Mapped[str] = mapped_column(Text, default="", server_default="")
+
+    maintenance_window = relationship("MaintenanceWindow", back_populates="systems")
     findings = relationship("Finding", back_populates="system", cascade="all, delete-orphan")
     updates = relationship("PendingUpdate", back_populates="system", cascade="all, delete-orphan")
     credentials = relationship("Credential", back_populates="system", cascade="all, delete-orphan")
+
+
+class MaintenanceWindow(Base):
+    """Wiederkehrendes Wartungsfenster (z. B. Di 18:00 für 120 Minuten). Zeiten in der Portal-Zeitzone."""
+    __tablename__ = "maintenance_windows"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    weekdays: Mapped[str] = mapped_column(String(20), default="0,1,2,3,4,5,6")  # 0 = Montag
+    start_time: Mapped[str] = mapped_column(String(5), default="02:00")  # HH:MM
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=120)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    systems = relationship("System", back_populates="maintenance_window")
+
+    @property
+    def weekday_list(self) -> list[int]:
+        return sorted({int(x) for x in self.weekdays.split(",") if x.strip().isdigit() and 0 <= int(x) <= 6})
+
+
+class ChangeFreeze(Base):
+    """Sperrzeitraum: keine automatischen Patches (z. B. Jahresabschluss). Datumsangaben inklusive."""
+    __tablename__ = "change_freezes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PatchHistoryEntry(Base):
+    """Eine tatsächlich durchgeführte Paketänderung auf einem System (Nachweis für das ISMS).
+
+    Quelle: apt-Historie (/var/log/apt/history.log) bzw. Vergleich der rpm-Paketliste zwischen zwei Scans.
+    """
+    __tablename__ = "patch_history"
+    __table_args__ = (
+        UniqueConstraint("system_id", "transaction_key", "package", "action", name="uq_patch_history"),
+        Index("ix_patch_history_system_ts", "system_id", "ts"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"))
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # Zeitpunkt der Änderung auf dem System
+    source: Mapped[str] = mapped_column(String(20))  # apt | rpm | portal
+    transaction_key: Mapped[str] = mapped_column(String(120))
+    action: Mapped[str] = mapped_column(String(20))  # upgrade | install | remove | downgrade
+    package: Mapped[str] = mapped_column(String(255))
+    source_package: Mapped[str] = mapped_column(String(255), default="")
+    old_version: Mapped[str] = mapped_column(String(255), default="")
+    new_version: Mapped[str] = mapped_column(String(255), default="")
+    requested_by: Mapped[str] = mapped_column(String(255), default="")
+    command: Mapped[str] = mapped_column(Text, default="")
+    via_portal: Mapped[bool] = mapped_column(Boolean, default=False)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    system = relationship("System")
 
 
 class Credential(Base):
