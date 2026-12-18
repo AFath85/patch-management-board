@@ -107,13 +107,22 @@
   </table>
 </section>
 
-<section class="card">
+<section class="card" id="updates">
   <h2>Ausstehende Updates ({{ updates|length }})</h2>
+  {% if third_party %}
+  <div class="flash error small">
+    <strong>{{ third_party|length }} Update{{ 's' if third_party|length != 1 }} aus Fremdquellen</strong>
+    ({{ third_party|map(attribute='origin')|unique|join(', ') }}), z. B. {{ third_party[0].package }}.
+    Für diese Pakete gibt es keine CVE-Bewertung über die Debian-/Ubuntu-Sicherheitsmeldungen. Eine leere Spalte
+    „Sicherheit“ heißt hier nicht „unkritisch“, sondern „nicht bewertbar“. Changelog des Anbieters prüfen.
+    {% if s.patch_scope == 'sicherheit' %}<br><strong>Achtung:</strong> Umfang steht auf „nur Sicherheitsupdates“. Damit würden diese Pakete beim automatischen Patchen nie eingespielt. Für dieses System „alle Updates“ wählen.{% endif %}
+  </div>
+  {% endif %}
   {% if updates %}
   <details><summary>Anzeigen</summary>
   <table class="tbl small">
     <thead><tr><th>Paket</th><th>Installiert</th><th>Verfügbar</th><th>Quelle</th><th>Sicherheit</th><th>Seit</th></tr></thead>
-    <tbody>{% for u in updates %}<tr><td class="mono">{{ u.package }}</td><td class="mono">{{ u.installed_version }}</td><td class="mono">{{ u.available_version }}</td><td>{{ u.origin }}</td><td>{{ 'ja' if u.is_security }}</td><td>{{ u.first_seen|d }}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for u in updates %}<tr><td class="mono">{{ u.package }}</td><td class="mono">{{ u.installed_version }}</td><td class="mono">{{ u.available_version }}</td><td>{{ u.origin }}{% if u.third_party %} <span class="badge" title="Keine CVE-Bewertung möglich">Fremdquelle</span>{% endif %}</td><td>{{ 'ja' if u.is_security else ('nicht bewertbar' if u.third_party) }}</td><td>{{ u.first_seen|d }}</td></tr>{% endfor %}</tbody>
   </table>
   </details>
   {% else %}<p class="muted">Keine ausstehenden Updates bekannt.</p>{% endif %}

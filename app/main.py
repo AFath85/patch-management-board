@@ -219,6 +219,7 @@ def dashboard(request: Request, user: CurrentUser = Depends(require_reader), db:
     systems = list(db.execute(select(System).order_by(System.name)).scalars())
     reboot = [s for s in systems if s.reboot_required]
     failed = [s for s in systems if s.scan_enabled and s.last_scan_status == "fehler"]
+    third_party = [s for s in systems if any(u.third_party for u in s.updates)]
     # Top-CVEs
     rows = db.execute(select(Vulnerability, func.count(func.distinct(Finding.system_id)), func.min(Finding.priority))
                       .join(Finding, Finding.cve_id == Vulnerability.cve_id)
@@ -239,7 +240,7 @@ def dashboard(request: Request, user: CurrentUser = Depends(require_reader), db:
         sys_counts.setdefault(sid, {})[prio] = n
     return render(request, "dashboard.html", user, counts=counts, overdue=overdue, systems=systems, reboot=reboot,
                   failed=failed, top=top, chart=build_chart(history), history=history, last_run=last_run,
-                  sys_counts=sys_counts)
+                  sys_counts=sys_counts, third_party=third_party)
 
 
 CHART_COLORS = {"kritisch": "#dc3c3d", "hoch": "#f18a59", "mittel": "#d99a0b", "niedrig": "#8a8a8a"}
@@ -435,7 +436,8 @@ def system_detail(system_id: int, request: Request, user: CurrentUser = Depends(
     hist_cves = {h.id: fixed_cves(h, resolved) for h in history}
     hist_total = db.execute(select(func.count()).select_from(PatchHistoryEntry)
                             .where(PatchHistoryEntry.system_id == s.id)).scalar_one()
-    return render(request, "system_detail.html", user, s=s, findings=findings, updates=updates,
+    third_party = [u for u in updates if u.third_party]
+    return render(request, "system_detail.html", user, s=s, findings=findings, updates=updates, third_party=third_party,
                   creds={c.protocol: c for c in creds}, events=events, jobs=jobs, show=show, next_window=nxt,
                   history=_group_history(history), hist_cves=hist_cves, hist_total=hist_total)
 
