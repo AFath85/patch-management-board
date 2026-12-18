@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Wartung{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Wartungsfenster und Sperrzeiten</h1>
+  <a class="btn" href="/patch-history.csv">Patch-Historie aller Systeme (CSV)</a>
+</div>
+
+<section class="card">
+  <h2>Wartungsfenster</h2>
+  <p class="muted small">Zeiten in der Zeitzone des Portals. Fenster, deren Starttag in einer Sperrzeit liegt, entfallen.</p>
+  <table class="tbl">
+    <thead><tr><th>Name</th><th>Zeitplan</th><th>Nächste Termine</th><th>Systeme</th><th></th></tr></thead>
+    <tbody>
+    {% for w in windows %}
+      <tr>
+        <td><strong>{{ w.name }}</strong>{% if not w.active %} <span class="badge">inaktiv</span>{% endif %}{% if w.description %}<br><span class="muted small">{{ w.description }}</span>{% endif %}</td>
+        <td>{{ w|window_text }}</td>
+        <td class="small">{% for st, en in upcoming[w.id] %}{{ st|dt }}{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">keine</span>{% endfor %}</td>
+        <td class="small">{% for s in w.systems|sort(attribute='name') %}<a href="/systems/{{ s.id }}">{{ s.name }}</a> <span class="badge pc-{{ s.patch_class }}">{{ s.patch_class }}</span>{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">–</span>{% endfor %}</td>
+        <td class="nowrap">{% if user.is_owner %}
+          <a href="/maintenance?edit={{ w.id }}#fenster-form">bearbeiten</a>
+          <form method="post" action="/maintenance/windows/{{ w.id }}/delete" class="inline">{{ csrf_field(csrf) }}<button class="link">löschen</button></form>
+        {% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">Noch keine Wartungsfenster. Vorschlag: „Nachts täglich“ 02:00, 120 min für unkritische Systeme und „Dienstag abends“ 18:00, 120 min für kritische.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% if user.is_owner %}
+{% set w = editing %}
+<section class="card" id="fenster-form">
+  <h2>{{ 'Wartungsfenster bearbeiten: ' ~ w.name if w else 'Wartungsfenster anlegen' }}</h2>
+  <form method="post" action="/maintenance/windows" class="form">
+    {{ csrf_field(csrf) }}
+    {% if w %}<input type="hidden" name="id" value="{{ w.id }}">{% endif %}
+    <div class="grid2">
+      <label>Name <input name="name" required maxlength="120" value="{{ w.name if w else '' }}" placeholder="z. B. Dienstag abends"></label>
+      <label>Beschreibung <input name="description" value="{{ w.description if w else '' }}"></label>
+      <label>Startzeit <input name="start_time" type="time" required value="{{ w.start_time if w else '02:00' }}"></label>
+      <label>Dauer in Minuten <input name="duration_minutes" type="number" min="15" max="1440" required value="{{ w.duration_minutes if w else 120 }}"></label>
+    </div>
+    <p class="small">Wochentage:
+      {% for d in WEEKDAYS %}<label class="check inline"><input type="checkbox" name="weekdays" value="{{ loop.index0 }}" {{ 'checked' if (w and loop.index0 in w.weekday_list) or (not w) }}> {{ d }}</label> {% endfor %}
+    </p>
+    <label class="check"><input type="checkbox" name="active" {{ 'checked' if not w or w.active }}> aktiv</label>
+    <div class="actions">
+      <button class="btn primary">Speichern</button>
+      {% if w %}<a class="btn" href="/maintenance">Abbrechen</a>{% endif %}
+    </div>
+  </form>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Sperrzeiten (Change-Freeze)</h2>
+  <p class="muted small">In diesen Zeiträumen wird nichts automatisch gepatcht, z. B. zum Jahresabschluss oder bei wichtigen Terminen.</p>
+  <table class="tbl">
+    <thead><tr><th>Name</th><th>Von</th><th>Bis (einschließlich)</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for f in freezes %}
+      <tr>
+        <td>{{ f.name }}</td><td>{{ f.start_date.strftime('%d.%m.%Y') }}</td><td>{{ f.end_date.strftime('%d.%m.%Y') }}</td>
+        <td>{% if f.end_date < today %}<span class="muted">vorbei</span>{% elif f.start_date <= today %}<span class="state err">aktiv</span>{% else %}geplant{% endif %}</td>
+        <td>{% if user.is_owner %}<form method="post" action="/maintenance/freezes/{{ f.id }}/delete" class="inline">{{ csrf_field(csrf) }}<button class="link">löschen</button></form>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">Keine Sperrzeiten.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if user.is_owner %}
+  <form method="post" action="/maintenance/freezes" class="form row">
+    {{ csrf_field(csrf) }}
+    <input name="name" required placeholder="z. B. Jahresabschluss">
+    <input name="start_date" type="date" required>
+    <input name="end_date" type="date" required>
+    <button class="btn">Sperrzeit anlegen</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

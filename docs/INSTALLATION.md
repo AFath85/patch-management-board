@@ -284,6 +284,12 @@ EOF
 chmod 440 /etc/sudoers.d/patchscan && visudo -c
 ```
 
+**Patch-Historie:** Auf Debian/Ubuntu liest der Scan `/var/log/apt/history.log` (und beim ersten Scan die rotierten
+`history.log.*.gz`). Die Datei ist normalerweise für alle lesbar. Meldet der Scan „apt-Historie … nicht lesbar“, das
+Scan-Konto in die Gruppe `adm` aufnehmen: `usermod -aG adm patchscan`. Auf der RHEL-Familie ist nichts zu tun: Der erste
+Scan merkt sich die Paketliste, ab dem zweiten Scan erscheinen Änderungen in der Historie. Zeitangaben aus der
+apt-Historie werden in der Zeitzone des Portals (`TZ`) interpretiert.
+
 Ohne sudo geht es auch (`SCAN_USE_SUDO=false`): Dann wertet der Scan den Stand der Paketlisten aus, den das System selbst
 zuletzt geladen hat (z. B. durch `unattended-upgrades` oder `dnf-automatic`).
 
@@ -308,6 +314,12 @@ EOF'
 5. *Jetzt scannen* stößt einen Scan an; das Ergebnis erscheint nach ein bis zwei Minuten. Beim ersten Scan lernt das Portal
    den SSH-Hostschlüssel des Systems (Trust on first use). Ändert er sich später, bricht der Scan ab und meldet das.
 6. Unter *Scans* lässt sich der Tagesbericht testweise sofort versenden.
+7. Unter *Wartung* Wartungsfenster anlegen (z. B. „Nachts täglich“ 02:00, 120 min und „Dienstag abends“ 18:00, 120 min)
+   und bei Bedarf Sperrzeiten. Danach in jedem System unter *Bearbeiten → Patchen und Wartung* Patch-Klasse und Fenster
+   setzen. Kritische Systeme brauchen ein Fenster und werden immer nur nach Freigabe gepatcht. Bestehende Systeme stehen
+   nach dem Update auf *manuell*.
+8. Den ISMS-Nachweis gibt es auf der Systemseite unter *Patch-Historie → CSV-Nachweis* (optional mit Zeitraum) oder für
+   alle Systeme unter *Wartung → Patch-Historie aller Systeme*.
 
 **Hinweis Aufzeichnungen:** Guacamole legt pro Sitzung eine Aufzeichnung (und bei SSH zusätzlich ein Text-Typescript) im
 Docker-Volume `recordings` ab. Speicherdauer festlegen (z. B. 90 Tage) und Mitarbeitende bzw. Betriebsrat informieren.

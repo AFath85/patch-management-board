@@ -30,6 +30,11 @@ ACTION_LABELS = {
     "mail.kev": "KEV-Sofortmeldung versendet",
     "hostkey.mismatch": "SSH-Hostschlüssel geändert",
     "hostkey.reset": "SSH-Hostschlüssel zurückgesetzt",
+    "maintenance.create": "Wartungsfenster angelegt",
+    "maintenance.update": "Wartungsfenster geändert",
+    "maintenance.delete": "Wartungsfenster gelöscht",
+    "freeze.create": "Sperrzeit angelegt",
+    "freeze.delete": "Sperrzeit gelöscht",
 }
 
 _ADVISORY_LOCK_ID = 727211  # beliebig, nur für Serialisierung der Hash-Kette

@@ -26,6 +26,14 @@ Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur
   eigenen System neu in den KEV-Katalog kommt (stündliche Prüfung).
 - **Dashboard:** offene Findings je Priorität, überfällige Fristen, Neustart nötig, nicht gescannte Systeme,
   Verlauf über 90 Tage, Top-CVEs.
+- **Patch-Steuerung pro System (Stufe 3, Teil 1):** Patch-Klasse *unkritisch / kritisch / manuell*, Wartungsfenster,
+  Umfang (nur Sicherheitsupdates oder alle), Neustart-Regel, Freigabepflicht, Proxmox-Snapshot (VMID),
+  Zusatzschritte (VMware-VMs suspendieren, Nextcloud-Update) und Ankündigungs-Mailadressen. Wartungsfenster und
+  Sperrzeiten (Change-Freeze) unter *Wartung*. Die automatische Ausführung per Ansible folgt im nächsten Schritt.
+- **Patch-Historie als ISMS-Nachweis:** Der Scan liest durchgeführte Updates ein, auch solche außerhalb des Portals
+  (Debian/Ubuntu: `/var/log/apt/history.log`; RHEL-Familie: Vergleich der rpm-Paketliste mit dem vorigen Scan).
+  Pro Änderung: Zeitpunkt, Paket, Version alt/neu, Auslöser, Befehl und die dadurch behobenen CVEs.
+  CSV-Export pro System oder für alle Systeme, mit Zeitraum.
 - **Audit-Log pro System:** Anmeldungen, Änderungen (alt/neu), Speichern und Entschlüsseln von Zugangsdaten, Sitzungen,
   Scans, Mails, manuelle Vermerke. Nur anfügbar (Datenbank-Trigger), Hash-Kette mit Prüffunktion, CSV-Export.
 

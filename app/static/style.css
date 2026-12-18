@@ -112,3 +112,12 @@ button.link { background: none; border: none; color: var(--accent); cursor: poin
 .tabs a.active { background: #e9eef5; font-weight: 600; }
 ul.plain { list-style: none; padding: 0; margin: 0; font-size: 12px; }
 @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } .topbar { flex-wrap: wrap; } }
+
+/* Patch-Klassen */
+.badge.pc-kritisch, .badge.pc-unkritisch, .badge.pc-manuell { border: 1px solid transparent; }
+.badge.pc-kritisch { background: #fdecea; color: #b42318; border-color: #f1c4c0; }
+.badge.pc-unkritisch { background: #e6f4ea; color: #0b7a22; border-color: #b7dfc1; }
+.badge.pc-manuell { background: #f3f3f1; color: #6b6b6b; }
+label.check.inline { display: inline-flex; margin-right: 10px; }
+details > summary { cursor: pointer; padding: 4px 0; }
+.form.row label { display: flex; gap: 4px; align-items: center; margin: 0; }
