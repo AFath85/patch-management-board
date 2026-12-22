@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Gruppe {{ g.name }}{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Gruppe {{ g.name }}</h1>
+  {% if user.is_owner %}<div class="actions">
+    <a class="btn" href="/systems/new?group={{ g.id }}">System in Gruppe anlegen</a>
+    <a class="btn" href="/groups/{{ g.id }}/edit">Bearbeiten</a>
+  </div>{% endif %}
+</div>
+{% if g.description %}<p>{{ g.description }}</p>{% endif %}
+
+<section class="card">
+  <h2>Patchen und Wartung</h2>
+  <dl class="kv">
+    <dt>Patch-Klasse</dt><dd><span class="badge pc-{{ g.patch_class }}">{{ g.patch_class }}</span> <span class="muted small">{{ PATCH_CLASSES[g.patch_class] }}</span></dd>
+    <dt>Wartungsfenster</dt><dd>{% if g.maintenance_window %}{{ g.maintenance_window.name }} · {{ g.maintenance_window|window_text }}{% if not g.maintenance_window.active %} <span class="muted">(inaktiv)</span>{% endif %}{% else %}–{% endif %}</dd>
+    <dt>Nächster Termin</dt><dd>{% if next_window %}{{ next_window[0]|dt }} bis {{ next_window[1]|dt }}{% else %}–{% endif %}</dd>
+    <dt>Umfang / Neustart</dt><dd>{{ PATCH_SCOPES[g.patch_scope] }} · {{ REBOOT_POLICIES[g.reboot_policy] }}</dd>
+    <dt>Freigabe nötig</dt><dd>{{ 'ja' if g.approval_required else 'nein' }}</dd>
+    <dt>Ankündigung</dt><dd>{% if g.notify_emails %}{{ g.notify_emails }} · {{ g.notify_lead_hours }} h vorher{% else %}–{% endif %}</dd>
+  </dl>
+  {% if user.is_owner and members %}
+    {% if not patchable %}
+    <p class="muted small">Gruppe jetzt patchen nicht möglich: Kein System ist bereit (Gründe siehe unten).</p>
+    {% else %}
+    <details>
+      <summary class="btn">Gruppe jetzt patchen …</summary>
+      <form method="post" action="/groups/{{ g.id }}/patch" class="form">
+        {{ csrf_field(csrf) }}
+        <p class="small">Patcht nacheinander: <strong>{{ patchable|map(attribute='s.name')|join(', ') }}</strong>.
+        {% if patchable|length < members|length %}Übersprungen werden: {{ members|selectattr('blocker')|map(attribute='s.name')|join(', ') }}.{% endif %}
+        Umfang und Neustart richten sich nach den Einstellungen des jeweiligen Systems. Schlägt ein System fehl, laufen die übrigen trotzdem weiter.</p>
+        <label>Begründung (Pflicht, steht im Audit-Log) <input name="reason" required placeholder="z. B. monatliches Update, Ticket 1234"></label>
+        <label class="check"><input type="checkbox" name="confirm" required> Diese {{ patchable|length }} Systeme dürfen jetzt gepatcht werden{% if patchable|selectattr('s.patch_class', 'equalto', 'kritisch')|list %} (kritische Systeme dabei, Nutzer sind informiert){% endif %}</label>
+        <button class="btn primary">Patchläufe starten</button>
+      </form>
+    </details>
+    {% endif %}
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Systeme ({{ members|length }})</h2>
+  <table class="tbl">
+    <thead><tr><th>Name</th><th>Betriebssystem</th><th>Einstellungen</th><th class="num">Passende Updates</th><th>Automatik</th><th>Jetzt patchen</th></tr></thead>
+    <tbody>
+    {% for m in members %}
+      <tr>
+        <td><a href="/systems/{{ m.s.id }}">{{ m.s.name }}</a>{% if m.s.reboot_required %} <span class="badge">Neustart</span>{% endif %}</td>
+        <td>{{ m.s.os_name or m.s.os_family|capitalize }}</td>
+        <td>{% if m.s.group_policy %}aus der Gruppe{% else %}eigene <span class="badge pc-{{ m.s.patch_class }}">{{ m.s.patch_class }}</span>{% endif %}</td>
+        <td class="num">{{ m.relevant }}</td>
+        <td class="small">{% if m.auto_blocker %}<span class="muted">aus: {{ m.auto_blocker }}</span>{% else %}<span class="state ok">aktiv</span>{% endif %}</td>
+        <td class="small">{% if m.blocker %}<span class="muted">{{ m.blocker }}</span>{% else %}<span class="state ok">bereit</span>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">Noch keine Systeme in dieser Gruppe.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>Letzte Patchläufe der Gruppe</h2>
+  {% if runs %}
+  <table class="tbl small">
+    <thead><tr><th>#</th><th>System</th><th>Auslöser</th><th>Eingeplant</th><th>Beendet</th><th>Status</th><th class="num">Pakete</th></tr></thead>
+    <tbody>{% for r in runs %}<tr><td><a href="/patch-runs/{{ r.id }}">{{ r.id }}</a></td><td><a href="/systems/{{ r.system_id }}">{{ r.system.name }}</a></td><td>{{ r.trigger }}</td><td>{{ r.created_at|dt }}</td><td>{{ r.finished_at|dt }}</td><td><span class="run-{{ r.status }}">{{ PATCH_RUN_STATES[r.status] }}</span></td><td class="num">{{ r.packages_changed }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="muted">Noch keine Patchläufe.</p>{% endif %}
+</section>
+{% endblock %}

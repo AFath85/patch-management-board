@@ -32,24 +32,20 @@
   <fieldset>
     <legend>Patchen und Wartung</legend>
     <div class="grid2">
-      <label>Patch-Klasse
-        <select name="patch_class" id="patch_class">{% for k, v in PATCH_CLASSES.items() %}<option value="{{ k }}" {{ 'selected' if s.patch_class == k }}>{{ v }}</option>{% endfor %}</select>
-      </label>
-      <label>Wartungsfenster
-        <select name="maintenance_window_id">
-          <option value="">– keins –</option>
-          {% for w in windows %}<option value="{{ w.id }}" {{ 'selected' if s.maintenance_window_id == w.id }}>{{ w.name }} ({{ w|window_text }}){{ '' if w.active else ' – inaktiv' }}</option>{% endfor %}
+      <label>Gruppe
+        <select name="group_id" id="group_id">
+          <option value="">– keine –</option>
+          {% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if s.group_id == g.id }}>{{ g.name }} ({{ g.patch_class }}{% if g.maintenance_window %}, {{ g.maintenance_window.name }}{% endif %})</option>{% endfor %}
         </select>
-        <span class="muted small">{% if not windows %}Noch keine Fenster angelegt. {% endif %}<a href="/maintenance">Wartungsfenster verwalten</a>. Pflicht bei kritischen Systemen.</span>
+        <span class="muted small">{% if not groups %}Noch keine Gruppen angelegt. {% endif %}<a href="/groups">Gruppen verwalten</a></span>
       </label>
-      <label>Umfang
-        <select name="patch_scope">{% for k, v in PATCH_SCOPES.items() %}<option value="{{ k }}" {{ 'selected' if s.patch_scope == k }}>{{ v }}</option>{% endfor %}</select>
-      </label>
-      <label>Neustart
-        <select name="reboot_policy">{% for k, v in REBOOT_POLICIES.items() %}<option value="{{ k }}" {{ 'selected' if s.reboot_policy == k }}>{{ v }}</option>{% endfor %}</select>
-      </label>
-      <label class="check"><input type="checkbox" name="approval_required" {{ 'checked' if s.approval_required }}> Freigabe vor jedem Lauf nötig (bei „kritisch“ immer; für die Automatik bei „unkritisch“ abwählen)</label>
-      <span></span>
+      <label class="check"><input type="checkbox" name="group_policy" id="group_policy" {{ 'checked' if s.group_policy or not s.group_id }}> Patch-Einstellungen der Gruppe übernehmen (abwählen für eigene Einstellungen)</label>
+    </div>
+    <p class="muted small" id="policy_inherited" hidden>Patch-Klasse, Wartungsfenster, Umfang, Neustart, Freigabe und Ankündigung kommen aus der Gruppe.</p>
+    <div id="policy_fields">
+    {% with p = s %}{% include "_policy_fields.html" %}{% endwith %}
+    </div>
+    <div class="grid2">
       <label class="check"><input type="checkbox" name="snapshot_before" {{ 'checked' if s.snapshot_before }}> Proxmox-Snapshot vor dem Patchen</label>
       <label>Proxmox-VMID <input name="proxmox_vmid" type="number" min="100" value="{{ s.proxmox_vmid or '' }}" placeholder="z. B. 105"></label>
     </div>
@@ -64,10 +60,6 @@
                placeholder="{{ 'hinterlegt – leer lassen, um es zu behalten' if s.vm_password_sealed else 'nicht hinterlegt' }}">
       </label>
       {% if s.vm_password_sealed %}<label class="check"><input type="checkbox" name="vm_password_clear"> Hinterlegtes VM-Passwort löschen</label>{% else %}<span></span>{% endif %}
-    </div>
-    <div class="grid2">
-      <label>Vorab benachrichtigen (Mailadressen, durch Komma getrennt) <input name="notify_emails" value="{{ s.notify_emails or '' }}" placeholder="team-labor@firma.de, it@firma.de"></label>
-      <label>Vorlauf der Ankündigung in Stunden <input name="notify_lead_hours" type="number" min="0" max="336" value="{{ s.notify_lead_hours }}"></label>
     </div>
     <p class="muted small">Automatisch gepatcht werden Systeme mit „unkritisch“, aktivem Wartungsfenster und ohne Freigabepflicht. „Firewall öffnen“ setzt eine eigene, markierte Regel nur für die Dauer des Laufs und entfernt sie danach, auch bei Fehlern. „VMware-VMs suspendieren“ sperrt neue RDP-Anmeldungen während des Laufs, suspendiert alle VMs (verschlüsselte mit dem hinterlegten Passwort, verschlüsselt gespeichert), bricht ab, wenn eine VM weiterläuft, und baut nach dem Neustart die Kernelmodule neu. Die VMs werden nicht automatisch fortgesetzt. Bei „Nextcloud“ wird bisher nur das Betriebssystem gepatcht.</p>
   </fieldset>
@@ -87,4 +79,5 @@
   <button class="btn danger">Löschen</button>
 </form>
 {% endif %}
+<script src="/static/system_form.js"></script>
 {% endblock %}

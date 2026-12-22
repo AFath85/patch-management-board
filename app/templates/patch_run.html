@@ -15,6 +15,7 @@
     <dt>Status</dt><dd><span class="run-{{ run.status }}">{{ PATCH_RUN_STATES[run.status] }}</span></dd>
     <dt>Zusammenfassung</dt><dd>{{ run.summary or '–' }}</dd>
     <dt>Auslöser</dt><dd>{{ run.trigger }}{% if run.requested_by %} · {{ run.requested_by }}{% endif %}</dd>
+    {% if run.group %}<dt>Gruppe</dt><dd><a href="/groups/{{ run.group_id }}">{{ run.group.name }}</a></dd>{% endif %}
     {% if run.reason %}<dt>Begründung</dt><dd>{{ run.reason }}</dd>{% endif %}
     {% if run.window_start %}<dt>Wartungsfenster</dt><dd>ab {{ run.window_start|dt }}</dd>{% endif %}
     <dt>Umfang</dt><dd>{{ PATCH_SCOPES.get(run.scope, run.scope) }} · {{ REBOOT_POLICIES.get(run.reboot_policy, run.reboot_policy) }}</dd>

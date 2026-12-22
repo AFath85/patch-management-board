@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
@@ -31,7 +31,7 @@ from .maintenance import describe as describe_window, next_window, parse_hhmm
 from .models import (OS_FAMILIES, PATCH_CLASSES, PATCH_HOOKS, PATCH_SCOPES, PRIORITIES, PROTECTION_NEEDS,
                      REBOOT_POLICIES, WEEKDAYS, AuditEvent, ChangeFreeze, Credential, DailyStat, Finding, Job,
                      MaintenanceWindow, PatchHistoryEntry, PendingUpdate, ScanRun, System, User, Vulnerability)
-from .models import PATCH_RUN_STATES, PatchRun
+from .models import GROUP_POLICY_FIELDS, PATCH_RUN_STATES, PatchRun, SystemGroup, apply_group_policy
 from .patching import service as patching
 from .patching.executor import PatchError
 from .scanner.history import fixed_cves
@@ -297,6 +297,38 @@ def systems_list(request: Request, user: CurrentUser = Depends(require_reader), 
     return render(request, "systems.html", user, systems=systems, sys_counts=sys_counts, upd=upd, windows=windows)
 
 
+def _policy_from_form(form, db: Session) -> dict:
+    """Patch-Einstellungen (GROUP_POLICY_FIELDS) aus dem System- oder Gruppenformular lesen und prüfen."""
+    patch_class = form.get("patch_class", "manuell")
+    scope = form.get("patch_scope", "sicherheit")
+    reboot = form.get("reboot_policy", "ankuendigen")
+    if patch_class not in PATCH_CLASSES or scope not in PATCH_SCOPES or reboot not in REBOOT_POLICIES:
+        raise HTTPException(400, "Ungültige Auswahl bei der Patch-Steuerung.")
+    window_id = None
+    if form.get("maintenance_window_id"):
+        try:
+            window_id = int(form.get("maintenance_window_id"))
+        except ValueError:
+            raise HTTPException(400, "Ungültiges Wartungsfenster.")
+        if not db.get(MaintenanceWindow, window_id):
+            raise HTTPException(400, "Wartungsfenster existiert nicht.")
+    if patch_class == "kritisch" and not window_id:
+        raise HTTPException(400, "Die Patch-Klasse „kritisch“ braucht ein Wartungsfenster.")
+    try:
+        lead = int(form.get("notify_lead_hours") or 24)
+    except ValueError:
+        raise HTTPException(400, "Der Vorlauf muss eine Zahl sein.")
+    emails = ", ".join(e.strip() for e in re.split(r"[,;\s]+", form.get("notify_emails") or "") if e.strip())
+    for e in emails.split(", ") if emails else []:
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", e):
+            raise HTTPException(400, f"Ungültige Mailadresse: {e}")
+    return {"patch_class": patch_class, "maintenance_window_id": window_id, "patch_scope": scope,
+            "reboot_policy": reboot,
+            # Kritische Systeme werden immer nur nach Freigabe gepatcht
+            "approval_required": patch_class == "kritisch" or form.get("approval_required") == "on",
+            "notify_emails": emails, "notify_lead_hours": max(0, min(lead, 336))}
+
+
 def _system_from_form(s: System, form, db: Session) -> dict:
     changes = {}
 
@@ -331,47 +363,29 @@ def _system_from_form(s: System, form, db: Session) -> dict:
     setf("owner_contact", (form.get("owner_contact") or "").strip()[:255])
     setf("notes", (form.get("notes") or "").strip())
 
-    # Patch-Steuerung
-    patch_class = form.get("patch_class", "manuell")
-    scope = form.get("patch_scope", "sicherheit")
-    reboot = form.get("reboot_policy", "ankuendigen")
-    if patch_class not in PATCH_CLASSES or scope not in PATCH_SCOPES or reboot not in REBOOT_POLICIES:
-        raise HTTPException(400, "Ungültige Auswahl bei der Patch-Steuerung.")
-    window_id = None
-    if form.get("maintenance_window_id"):
-        try:
-            window_id = int(form.get("maintenance_window_id"))
-        except ValueError:
-            raise HTTPException(400, "Ungültiges Wartungsfenster.")
-        if not db.get(MaintenanceWindow, window_id):
-            raise HTTPException(400, "Wartungsfenster existiert nicht.")
-    if patch_class == "kritisch" and not window_id:
-        raise HTTPException(400, "Kritische Systeme brauchen ein Wartungsfenster.")
+    # Gruppe und Patch-Steuerung
+    group = None
+    if form.get("group_id"):
+        group = db.get(SystemGroup, int(form["group_id"])) if form["group_id"].isdigit() else None
+        if not group:
+            raise HTTPException(400, "Gruppe existiert nicht.")
+    inherit = group is not None and form.get("group_policy") == "on"
+    policy = {f: getattr(group, f) for f in GROUP_POLICY_FIELDS} if inherit else _policy_from_form(form, db)
     vmid_raw = (form.get("proxmox_vmid") or "").strip()
     try:
         vmid = int(vmid_raw) if vmid_raw else None
-        lead = int(form.get("notify_lead_hours") or 24)
     except ValueError:
-        raise HTTPException(400, "Proxmox-VMID und Vorlauf müssen Zahlen sein.")
+        raise HTTPException(400, "Proxmox-VMID muss eine Zahl sein.")
     snapshot = form.get("snapshot_before") == "on"
     if snapshot and vmid is None:
         raise HTTPException(400, "Für einen Snapshot vor dem Patchen wird die Proxmox-VMID benötigt.")
-    hooks = ",".join(h for h in PATCH_HOOKS if h in form.getlist("patch_hooks"))
-    emails = ", ".join(e.strip() for e in re.split(r"[,;\s]+", form.get("notify_emails") or "") if e.strip())
-    for e in emails.split(", ") if emails else []:
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", e):
-            raise HTTPException(400, f"Ungültige Mailadresse: {e}")
-    setf("patch_class", patch_class)
-    setf("maintenance_window_id", window_id)
-    setf("patch_scope", scope)
-    setf("reboot_policy", reboot)
-    # Kritische Systeme werden immer nur nach Freigabe gepatcht
-    setf("approval_required", True if patch_class == "kritisch" else form.get("approval_required") == "on")
+    setf("group_id", group.id if group else None)
+    setf("group_policy", inherit)
+    for attr, val in policy.items():
+        setf(attr, val)
     setf("snapshot_before", snapshot)
     setf("proxmox_vmid", vmid)
-    setf("patch_hooks", hooks)
-    setf("notify_emails", emails)
-    setf("notify_lead_hours", max(0, min(lead, 336)))
+    setf("patch_hooks", ",".join(h for h in PATCH_HOOKS if h in form.getlist("patch_hooks")))
     return changes
 
 
@@ -402,12 +416,13 @@ def _freezes(db: Session) -> list[ChangeFreeze]:
 
 
 @app.get("/systems/new")
-def system_new(request: Request, user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db)):
+def system_new(request: Request, user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db),
+               group: int | None = None):
     return render(request, "system_form.html", user, s=System(
         ssh_enabled=True, ssh_port=22, rdp_port=3389, scan_enabled=True, os_family="linux", protection_need="normal",
         patch_class="manuell", patch_scope="sicherheit", reboot_policy="ankuendigen", approval_required=True,
-        snapshot_before=False, patch_hooks="", vm_password_sealed="", notify_emails="", notify_lead_hours=24), is_new=True,
-        windows=_windows(db))
+        snapshot_before=False, patch_hooks="", vm_password_sealed="", notify_emails="", notify_lead_hours=24,
+        group_id=group, group_policy=True), is_new=True, windows=_windows(db), groups=_groups(db))
 
 
 @app.post("/systems/new")
@@ -484,7 +499,8 @@ def _group_history(entries: list[PatchHistoryEntry]) -> list[dict]:
 @app.get("/systems/{system_id}/edit")
 def system_edit(system_id: int, request: Request, user: CurrentUser = Depends(require_owner),
                 db: Session = Depends(get_db)):
-    return render(request, "system_form.html", user, s=_get_system(db, system_id), is_new=False, windows=_windows(db))
+    return render(request, "system_form.html", user, s=_get_system(db, system_id), is_new=False, windows=_windows(db),
+                  groups=_groups(db))
 
 
 @app.post("/systems/{system_id}/edit")
@@ -753,6 +769,156 @@ def scans_run(request: Request, kind: str = Form(...), user: CurrentUser = Depen
     return redirect("/scans")
 
 
+# ---------------- Gruppen ----------------
+
+def _groups(db: Session) -> list[SystemGroup]:
+    return list(db.execute(select(SystemGroup).order_by(SystemGroup.name)).scalars())
+
+
+def _get_group(db: Session, group_id: int) -> SystemGroup:
+    g = db.get(SystemGroup, group_id)
+    if not g:
+        raise HTTPException(404, "Gruppe nicht gefunden.")
+    return g
+
+
+def _group_form(request: Request, db: Session, user: CurrentUser, g: SystemGroup, is_new: bool):
+    systems = list(db.execute(select(System).order_by(System.name)).scalars())
+    return render(request, "group_form.html", user, g=g, is_new=is_new, systems=systems, windows=_windows(db))
+
+
+async def _save_group(request: Request, db: Session, user: CurrentUser, g: SystemGroup) -> RedirectResponse:
+    """Speichert Gruppe und Mitglieder und gibt die Einstellungen an alle Mitglieder weiter, die sie übernehmen."""
+    form = await request.form()
+    is_new = g.id is None
+    name = (form.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "Name ist ein Pflichtfeld.")
+    new = {"name": name[:120], "description": (form.get("description") or "").strip(), **_policy_from_form(form, db)}
+    changes = {k: {"alt": getattr(g, k), "neu": v} for k, v in new.items() if getattr(g, k) != v}
+    for k, v in new.items():
+        setattr(g, k, v)
+    if is_new:
+        db.add(g)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, "Eine Gruppe mit diesem Namen existiert bereits.")
+
+    wanted = {int(x) for x in form.getlist("system_ids") if x.isdigit()}
+    system_changes: list[tuple[System, dict]] = []
+    for s in db.execute(select(System).order_by(System.name)).scalars():
+        ch = {}
+        if s.id in wanted and s.group_id != g.id:
+            ch["group_id"] = {"alt": s.group_id, "neu": g.id}
+            if not s.group_policy:
+                ch["group_policy"] = {"alt": False, "neu": True}
+            s.group_id, s.group_policy = g.id, True
+        elif s.id not in wanted and s.group_id == g.id:
+            ch["group_id"] = {"alt": g.id, "neu": None}
+            if s.group_policy:
+                ch["group_policy"] = {"alt": True, "neu": False}
+            s.group_id, s.group_policy = None, False
+        if s.group_id == g.id and s.group_policy:
+            ch.update(apply_group_policy(s, g))
+        if ch:
+            system_changes.append((s, ch))
+    db.flush()
+    kw = actor_kwargs(user, request)
+    if changes or is_new:
+        audit.log_event(db, "group.create" if is_new else "group.update", commit=False, details={
+            "gruppe": g.name, **({k: v["neu"] for k, v in changes.items()} if is_new else changes)}, **kw)
+    for s, ch in system_changes:
+        audit.log_event(db, "system.update", system=s, commit=False, details={"ueber_gruppe": g.name, **ch}, **kw)
+    db.commit()
+    flash(request, f"Gruppe {g.name} gespeichert, {len(system_changes)} "
+                   f"System{'' if len(system_changes) == 1 else 'e'} angepasst.")
+    return redirect(f"/groups/{g.id}")
+
+
+@app.get("/groups")
+def groups_list(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db)):
+    groups, freezes, now_utc = _groups(db), _freezes(db), datetime.now(timezone.utc)
+    windows = {g.id: next_window(g.maintenance_window, now_utc, TZ, freezes) for g in groups}
+    return render(request, "groups.html", user, groups=groups, windows=windows)
+
+
+@app.get("/groups/new")
+def group_new(request: Request, user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db)):
+    return _group_form(request, db, user, SystemGroup(
+        patch_class="manuell", patch_scope="sicherheit", reboot_policy="ankuendigen", approval_required=True,
+        notify_emails="", notify_lead_hours=24), is_new=True)
+
+
+@app.post("/groups/new")
+async def group_create(request: Request, user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db),
+                       _=Depends(verify_csrf)):
+    return await _save_group(request, db, user, SystemGroup())
+
+
+@app.get("/groups/{group_id}")
+def group_detail(group_id: int, request: Request, user: CurrentUser = Depends(require_reader),
+                 db: Session = Depends(get_db)):
+    g = _get_group(db, group_id)
+    members = [{"s": s, "blocker": patching.group_member_blocker(db, s), "auto_blocker": patching.auto_blocker(s),
+                "relevant": len(patching.relevant_updates(db, s, s.patch_scope))} for s in g.systems]
+    runs = list(db.execute(select(PatchRun).where(PatchRun.group_id == g.id).order_by(PatchRun.id.desc())
+                           .limit(20)).scalars())
+    return render(request, "group_detail.html", user, g=g, members=members, runs=runs,
+                  patchable=[m for m in members if not m["blocker"]],
+                  next_window=next_window(g.maintenance_window, datetime.now(timezone.utc), TZ, _freezes(db)))
+
+
+@app.get("/groups/{group_id}/edit")
+def group_edit(group_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+               db: Session = Depends(get_db)):
+    return _group_form(request, db, user, _get_group(db, group_id), is_new=False)
+
+
+@app.post("/groups/{group_id}/edit")
+async def group_update(group_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                       db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    return await _save_group(request, db, user, _get_group(db, group_id))
+
+
+@app.post("/groups/{group_id}/delete")
+def group_delete(group_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                 db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    g = _get_group(db, group_id)
+    name, members = g.name, list(g.systems)
+    for s in members:
+        s.group_id, s.group_policy = None, False
+    db.execute(update(PatchRun).where(PatchRun.group_id == g.id).values(group_id=None))
+    db.flush()
+    db.expire(g)
+    db.delete(g)
+    db.flush()
+    audit.log_event(db, "group.delete", details={"gruppe": name, "systeme": [s.name for s in members]},
+                    **actor_kwargs(user, request))
+    flash(request, f"Gruppe {name} gelöscht. Die Systeme behalten ihre bisherigen Einstellungen.")
+    return redirect("/groups")
+
+
+@app.post("/groups/{group_id}/patch")
+def group_patch(group_id: int, request: Request, reason: str = Form(""), confirm: str = Form(""),
+                user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    g = _get_group(db, group_id)
+    if confirm != "on":
+        raise HTTPException(400, "Bitte bestätigen, dass die Systeme der Gruppe jetzt gepatcht werden dürfen.")
+    try:
+        runs, skipped = patching.queue_group(db, g, user.upn or user.name, reason, actor_kwargs(user, request))
+    except PatchError as exc:
+        raise HTTPException(400, str(exc))
+    msg = f"{len(runs)} Patchl{'auf' if len(runs) == 1 else 'äufe'} für Gruppe {g.name} eingeplant."
+    if len(runs) > 1:
+        msg += " Die Systeme werden nacheinander gepatcht."
+    if skipped:
+        msg += " Übersprungen: " + ", ".join(s.name for s, _ in skipped) + "."
+    flash(request, msg)
+    return redirect(f"/groups/{g.id}")
+
+
 # ---------------- Wartungsfenster und Sperrzeiten ----------------
 
 @app.get("/maintenance")
@@ -825,12 +991,15 @@ def window_delete(window_id: int, request: Request, user: CurrentUser = Depends(
     w = db.get(MaintenanceWindow, window_id)
     if not w:
         raise HTTPException(404, "Wartungsfenster nicht gefunden.")
-    crit = [s.name for s in w.systems if s.patch_class == "kritisch"]
+    crit = ([s.name for s in w.systems if s.patch_class == "kritisch"]
+            + [f"Gruppe {g.name}" for g in w.groups if g.patch_class == "kritisch"])
     if crit:
         raise HTTPException(400, "Wird noch von kritischen Systemen genutzt: " + ", ".join(crit))
     name, affected = w.name, [s.name for s in w.systems]
     for s in w.systems:
         s.maintenance_window_id = None
+    for g in w.groups:
+        g.maintenance_window_id = None
     db.delete(w)
     db.flush()
     audit.log_event(db, "maintenance.delete", details={"fenster": name, "systeme_ohne_fenster": affected},

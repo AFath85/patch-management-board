@@ -428,6 +428,9 @@ eintragen und „Snapshot vor dem Patchen“ anhaken. Snapshots heißen `patchpo
    und bei Bedarf Sperrzeiten. Danach in jedem System unter *Bearbeiten → Patchen und Wartung* Patch-Klasse und Fenster
    setzen. Kritische Systeme brauchen ein Fenster und werden immer nur nach Freigabe gepatcht. Bestehende Systeme stehen
    nach dem Update auf *manuell*.
+   Gleichartige Systeme lassen sich unter *Gruppen* zusammenfassen: Die Gruppe legt Patch-Klasse, Fenster, Umfang,
+   Neustart, Freigabe und Ankündigung fest, und jede Änderung daran gilt sofort für alle Mitglieder. Soll ein System
+   abweichen, dort *Patch-Einstellungen der Gruppe übernehmen* abwählen. Snapshot, VMID und Zusatzschritte bleiben am System.
 8. Den ISMS-Nachweis gibt es auf der Systemseite unter *Patch-Historie → CSV-Nachweis* (optional mit Zeitraum) oder für
    alle Systeme unter *Wartung → Patch-Historie aller Systeme*.
 
