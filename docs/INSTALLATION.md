@@ -299,8 +299,9 @@ apt-Historie werden in der Zeitzone des Portals (`TZ`) interpretiert.
 Ohne sudo geht es auch (`SCAN_USE_SUDO=false`): Dann wertet der Scan den Stand der Paketlisten aus, den das System selbst
 zuletzt geladen hat (z. B. durch `unattended-upgrades` oder `dnf-automatic`).
 
-Test von der Portal-VM aus:
+Test von der Portal-VM aus (im Ordner `/opt/patchportal`, sonst findet `docker compose` die Konfiguration nicht):
 ```bash
+cd /opt/patchportal
 docker compose exec worker sh -c 'python - <<EOF
 import asyncio; from app.scanner.linux import scan_host
 r = asyncio.run(scan_host("192.168.10.21", 22, "patchscan", "/run/secrets/scan_ssh_key"))
@@ -368,8 +369,9 @@ pveum user token add patchportal@pve portal --privsep 0     # Ausgabe: Token-ID 
 
 In `.env`: `PROXMOX_URL=https://<proxmox-ip>:8006`, `PROXMOX_TOKEN_ID=patchportal@pve!portal`,
 `PROXMOX_TOKEN_SECRET=<secret>`. Bei selbstsigniertem Zertifikat entweder die CA des Hosts
-(`/etc/pve/pve-root-ca.pem`) nach `certs/` kopieren und `PROXMOX_CA_FILE=/certs/pve-root-ca.pem` setzen (dazu im
-`worker` den Ordner `./certs:/certs:ro,z` einbinden) oder notfalls `PROXMOX_VERIFY_TLS=false`. Im System die Proxmox-VMID
+(`/etc/pve/pve-root-ca.pem`) nach `/opt/patchportal/certs/` kopieren und `PROXMOX_CA_FILE=/certs/pve-root-ca.pem`
+setzen (der Ordner ist im `worker` eingebunden) oder notfalls `PROXMOX_VERIFY_TLS=false`. Bei `PROXMOX_URL` den Namen
+oder die IP verwenden, auf die das Zertifikat des Proxmox-Knotens ausgestellt ist. Im System die Proxmox-VMID
 eintragen und „Snapshot vor dem Patchen“ anhaken. Snapshots heißen `patchportal-<Lauf>-<Zeit>` und werden nach
 `SNAPSHOT_KEEP_DAYS` Tagen gelöscht, wenn der Lauf erfolgreich war. Andere Snapshots fasst das Portal nie an.
 
