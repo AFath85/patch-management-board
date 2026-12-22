@@ -61,6 +61,25 @@ class Settings:
     nvd_api_key: str = field(default_factory=lambda: os.environ.get("NVD_API_KEY", ""))
     nvd_max_lookups_per_run: int = field(default_factory=lambda: _int("NVD_MAX_LOOKUPS_PER_RUN", 300))
 
+    # Patchen per Ansible (eigenes Konto mit sudo, getrennt vom Scan-Konto)
+    patch_ssh_user: str = field(default_factory=lambda: os.environ.get("PATCH_SSH_USER", "patchadm"))
+    patch_ssh_key_path: str = field(default_factory=lambda: os.environ.get("PATCH_SSH_KEY_PATH", "/run/secrets/patch_ssh_key"))
+    patch_python_interpreter: str = field(default_factory=lambda: os.environ.get("PATCH_PYTHON_INTERPRETER", "/usr/bin/python3"))
+    patch_enabled: bool = field(default_factory=lambda: _bool("PATCH_ENABLED", True))
+    patch_auto_enabled: bool = field(default_factory=lambda: _bool("PATCH_AUTO_ENABLED", True))
+    patch_min_window_minutes: int = field(default_factory=lambda: _int("PATCH_MIN_WINDOW_MINUTES", 30))
+    patch_timeout_seconds: int = field(default_factory=lambda: _int("PATCH_TIMEOUT_SECONDS", 7200))
+    patch_min_free_mb: int = field(default_factory=lambda: _int("PATCH_MIN_FREE_MB", 500))
+    patch_work_dir: str = field(default_factory=lambda: os.environ.get("PATCH_WORK_DIR", "/tmp/patchportal-runs"))
+
+    # Proxmox-API für Snapshots vor dem Patchen
+    proxmox_url: str = field(default_factory=lambda: os.environ.get("PROXMOX_URL", "").rstrip("/"))
+    proxmox_token_id: str = field(default_factory=lambda: os.environ.get("PROXMOX_TOKEN_ID", ""))
+    proxmox_token_secret: str = field(default_factory=lambda: os.environ.get("PROXMOX_TOKEN_SECRET", ""))
+    proxmox_verify_tls: bool = field(default_factory=lambda: _bool("PROXMOX_VERIFY_TLS", True))
+    proxmox_ca_file: str = field(default_factory=lambda: os.environ.get("PROXMOX_CA_FILE", ""))
+    snapshot_keep_days: int = field(default_factory=lambda: _int("SNAPSHOT_KEEP_DAYS", 7))
+
     # Fristen in Stunden je Priorität (Annahme, an Patch-Richtlinie anpassen)
     due_hours_critical: int = field(default_factory=lambda: _int("DUE_HOURS_CRITICAL", 72))
     due_hours_high: int = field(default_factory=lambda: _int("DUE_HOURS_HIGH", 24 * 7))

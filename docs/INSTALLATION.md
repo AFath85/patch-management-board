@@ -226,6 +226,12 @@ chown 10001:10001 secrets/scan_ed25519       # Benutzer im Container
 chmod 600 secrets/scan_ed25519
 cat secrets/scan_ed25519.pub                 # wird in Schritt 7 auf die Zielsysteme verteilt
 
+# SSH-Schlüssel für das Patch-Konto (Ansible) erzeugen – VOR dem ersten "docker compose up"
+ssh-keygen -t ed25519 -N "" -C "patchadm@patchportal" -f secrets/patch_ed25519
+chown 10001:10001 secrets/patch_ed25519
+chmod 600 secrets/patch_ed25519
+cat secrets/patch_ed25519.pub                # wird in Schritt 7b auf die Zielsysteme verteilt
+
 docker compose up -d --build
 docker compose ps
 docker compose logs -f portal worker         # Strg+C beendet die Anzeige
@@ -302,6 +308,62 @@ print(r.os_name, len(r.updates), "Updates", r.warnings)
 EOF'
 ```
 
+## 7b. Patch-Konto und Snapshots (für das Patchen über das Portal)
+
+Gepatcht wird mit einem **eigenen Konto `patchadm`**, getrennt vom Scan-Konto. Es braucht volle sudo-Rechte, weil
+Paketinstallationen root erfordern. Der Schlüssel funktioniert nur von der IP der Portal-VM aus. Auf jedem System, das
+über das Portal gepatcht werden soll, als root:
+
+```bash
+PORTAL_IP=192.168.10.50                                     # IP der Portal-VM
+PUBKEY='ssh-ed25519 AAAA... patchadm@patchportal'           # Inhalt von secrets/patch_ed25519.pub
+
+id patchadm >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash patchadm
+install -d -m 700 -o patchadm -g patchadm /home/patchadm/.ssh
+echo "from=\"$PORTAL_IP\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding $PUBKEY" \
+  > /home/patchadm/.ssh/authorized_keys
+chown patchadm:patchadm /home/patchadm/.ssh/authorized_keys
+chmod 600 /home/patchadm/.ssh/authorized_keys
+echo 'patchadm ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/patchadm
+chmod 440 /etc/sudoers.d/patchadm && visudo -c
+# Debian/Ubuntu: Python-Anbindung an apt, die Ansible braucht
+command -v apt-get >/dev/null && apt-get install -y python3-apt
+```
+
+Test von der Portal-VM aus (IP des Zielsystems einsetzen):
+`ssh -i /opt/patchportal/secrets/patch_ed25519 patchadm@<IP> 'sudo -n true && echo OK'`
+
+**Ablauf eines Patchlaufs:** Hostschlüssel gegen den vom Scan gelernten Fingerabdruck prüfen → optional
+Proxmox-Snapshot → Ansible (`app/ansible/patch.yml`): freien Platz prüfen, Updates einspielen (nur Sicherheit:
+Debian/Ubuntu die Pakete aus dem Scan, RHEL `dnf --security`), Neustart je nach Einstellung, danach prüfen, ob Dienste
+neu ausgefallen sind → Nachscan → Paketänderungen dem Lauf zuordnen → Mail an `MAIL_TO`. Das komplette Protokoll steht
+mit SHA-256-Prüfsumme unter *Patchläufe*.
+
+**Automatik:** Alle 5 Minuten prüft der Worker, ob für ein System mit Patch-Klasse *unkritisch*, ohne Freigabepflicht
+und mit aktivem Wartungsfenster gerade ein Fenster offen ist (mindestens noch `PATCH_MIN_WINDOW_MINUTES`) und passende
+Updates anstehen. Pro Fenster gibt es höchstens einen Lauf. Sperrzeiten werden beachtet. Tipp: Das Fenster etwas nach
+dem täglichen Scan (`SCAN_CRON`, Standard 02:00) beginnen lassen, z. B. 03:00, damit der Lauf auf frischen Daten beruht.
+Ankündigungen gehen an die beim System eingetragenen Adressen, sobald der Vorlauf erreicht ist.
+
+**Noch nicht automatisiert:** Systeme mit dem Zusatzschritt *VMware-VMs suspendieren* werden nicht über das Portal
+gepatcht. Bei *Nextcloud* wird nur das Betriebssystem gepatcht, die Nextcloud-Anwendung weiter von Hand.
+
+**Proxmox-Snapshots (optional):** Auf dem Proxmox-Host einen eigenen Benutzer mit API-Token und minimalen Rechten anlegen:
+
+```bash
+pveum role add PatchPortal -privs "VM.Audit VM.Snapshot"
+pveum user add patchportal@pve --comment "Patchportal Snapshots"
+pveum acl modify /vms -user patchportal@pve -role PatchPortal
+pveum user token add patchportal@pve portal --privsep 0     # Ausgabe: Token-ID und Secret
+```
+
+In `.env`: `PROXMOX_URL=https://<proxmox-ip>:8006`, `PROXMOX_TOKEN_ID=patchportal@pve!portal`,
+`PROXMOX_TOKEN_SECRET=<secret>`. Bei selbstsigniertem Zertifikat entweder die CA des Hosts
+(`/etc/pve/pve-root-ca.pem`) nach `certs/` kopieren und `PROXMOX_CA_FILE=/certs/pve-root-ca.pem` setzen (dazu im
+`worker` den Ordner `./certs:/certs:ro,z` einbinden) oder notfalls `PROXMOX_VERIFY_TLS=false`. Im System die Proxmox-VMID
+eintragen und „Snapshot vor dem Patchen“ anhaken. Snapshots heißen `patchportal-<Lauf>-<Zeit>` und werden nach
+`SNAPSHOT_KEEP_DAYS` Tagen gelöscht, wenn der Lauf erfolgreich war. Andere Snapshots fasst das Portal nie an.
+
 ## 8. Erste Schritte im Portal
 
 1. `https://patchportal.firma.local` öffnen und mit dem M365-Konto anmelden (Rolle *Owner* nötig zum Anlegen).
@@ -345,6 +407,10 @@ git pull
 docker compose pull          # Caddy, PostgreSQL, Guacamole
 docker compose up -d --build # Datenbank-Migrationen laufen beim Start automatisch
 ```
+
+Beim Update auf die Version mit Patchläufen vorher den Patch-Schlüssel anlegen (Abschnitt 6, `secrets/patch_ed25519`).
+Fehlt die Datei, legt Docker an ihrer Stelle ein leeres Verzeichnis an. Dann `rm -r secrets/patch_ed25519` und den
+Schlüssel neu erzeugen.
 
 **Client-Secret erneuern:** neues Secret in Entra anlegen, in `.env` eintragen, `docker compose up -d`, altes Secret löschen.
 

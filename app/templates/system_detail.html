@@ -47,7 +47,28 @@
     <dt>Snapshot vorher</dt><dd>{% if s.snapshot_before %}ja (Proxmox-VMID {{ s.proxmox_vmid }}){% else %}nein{% endif %}</dd>
     {% if s.patch_hooks %}<dt>Zusatzschritte</dt><dd>{% for h in s.patch_hooks.split(',') %}{{ PATCH_HOOKS.get(h, h) }}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>{% endif %}
     <dt>Ankündigung</dt><dd>{% if s.notify_emails %}{{ s.notify_emails }} · {{ s.notify_lead_hours }} h vorher{% else %}–{% endif %}</dd>
+    <dt>Automatik</dt><dd>{% if auto_blocker %}<span class="muted">aus: {{ auto_blocker }}</span>{% else %}<span class="state ok">aktiv</span> · nächster Lauf im Fenster, sofern dann Updates anstehen ({{ relevant }} jetzt){% endif %}</dd>
   </dl>
+  {% if user.is_owner %}
+    {% if patch_blocker %}
+      <p class="muted small">Jetzt patchen nicht möglich: {{ patch_blocker }}</p>
+    {% else %}
+    <details>
+      <summary class="btn">Jetzt patchen …</summary>
+      <form method="post" action="/systems/{{ s.id }}/patch" class="form">
+        {{ csrf_field(csrf) }}
+        <p class="small">Spielt sofort {{ PATCH_SCOPES[s.patch_scope] }} ein ({{ relevant }} laut letztem Scan){% if s.snapshot_before %}, vorher Snapshot{% endif %}. Neustart: {{ REBOOT_POLICIES[s.reboot_policy] }}.</p>
+        <label>Begründung (Pflicht, steht im Audit-Log) <input name="reason" required placeholder="z. B. KEV-Lücke in openssh, Ticket 1234"></label>
+        <label class="check"><input type="checkbox" name="confirm" required> {{ s.name }} darf jetzt gepatcht werden{% if s.patch_class == 'kritisch' %} (kritisches System, Nutzer sind informiert){% endif %}</label>
+        <button class="btn primary">Patchlauf starten</button>
+      </form>
+    </details>
+    {% endif %}
+  {% endif %}
+  {% if runs %}
+  <h3>Letzte Patchläufe</h3>
+  <ul class="plain small">{% for r in runs %}<li><a href="/patch-runs/{{ r.id }}">#{{ r.id }}</a> · {{ r.created_at|dt }} · {{ r.trigger }} · <span class="run-{{ r.status }}">{{ PATCH_RUN_STATES[r.status] }}</span>{% if r.packages_changed %} · {{ r.packages_changed }} Pakete{% endif %}</li>{% endfor %}</ul>
+  {% endif %}
 </section>
 
 {% if user.is_admin %}

@@ -42,7 +42,21 @@ def _strip_arch(name: str) -> str:
     return name.split(":", 1)[0]
 
 
-def parse_apt_history(text: str, tz: ZoneInfo) -> list[HistoryChange]:
+def host_tzinfo(name: str, fallback):
+    """IANA-Name oder Offset (+0100) des Zielsystems als tzinfo; sonst die Portal-Zeitzone."""
+    from datetime import timedelta
+    if name and re.fullmatch(r"[+-]\d{4}", name):
+        sign = 1 if name[0] == "+" else -1
+        return timezone(sign * timedelta(hours=int(name[1:3]), minutes=int(name[3:5])))
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:  # noqa: BLE001
+            pass
+    return fallback
+
+
+def parse_apt_history(text: str, tz) -> list[HistoryChange]:
     """Liest /var/log/apt/history.log (Blöcke von Start-Date bis End-Date)."""
     out: list[HistoryChange] = []
     for block in re.split(r"\n\s*\n", text.replace("\r", "")):

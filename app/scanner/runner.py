@@ -17,7 +17,7 @@ from ..models import DailyStat, Finding, PendingUpdate, ScanRun, System, Vulnera
 from ..priority import base_priority, due_date, system_priority
 from . import debver
 from .enrich import enrich_vulnerabilities, http_client, osv_details, osv_querybatch
-from .history import diff_rpm, load_snapshot, parse_apt_history, rpm_snapshot, store_history
+from .history import host_tzinfo, diff_rpm, load_snapshot, parse_apt_history, rpm_snapshot, store_history
 from .linux import HostKeyMismatch, ScanError, ScanResult, scan_host
 
 log = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ def record_history(db: Session, system: System, result: ScanResult) -> int:
     """Übernimmt durchgeführte Paketänderungen in die Patch-Historie und merkt sich den Paketstand."""
     scan_time = now()
     if result.family == "debian":
-        changes = parse_apt_history(result.apt_history, ZoneInfo(settings.timezone))
+        changes = parse_apt_history(result.apt_history, host_tzinfo(result.host_tz, ZoneInfo(settings.timezone)))
         snap = {p: [v] for p, (_, v) in result.installed.items()}
     elif result.family == "rhel":
         old = load_snapshot(system)

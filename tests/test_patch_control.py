@@ -204,3 +204,15 @@ def test_third_party_updates_flagged(client, db):
     page = client.get(f"/systems/{s.id}").text
     assert "1 Update aus Fremdquellen" in page and "nicht bewertbar" in page and "nur Sicherheitsupdates" in page
     assert "Fremdquellen ohne CVE-Bewertung" in client.get("/").text
+
+
+def test_host_timezone_for_apt_history():
+    from app.scanner.history import host_tzinfo
+    from app.scanner.linux import parse_host_tz
+    assert parse_host_tz("/usr/share/zoneinfo/Europe/Berlin\n+0100\n") == "Europe/Berlin"
+    assert parse_host_tz("/etc/localtime\n+0000\n") == "+0000"
+    assert parse_host_tz("/usr/share/zoneinfo/Etc/UTC\n+0000\n") == "Etc/UTC"
+    utc = host_tzinfo("+0000", TZ)
+    ch = parse_apt_history(APT_HISTORY, utc)
+    assert ch[0].ts == datetime(2026, 12, 1, 10, 15, 2, tzinfo=timezone.utc)
+    assert host_tzinfo("Quatsch/Zone", TZ) is TZ and host_tzinfo("", TZ) is TZ

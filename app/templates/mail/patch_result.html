@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"></head>
+<body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1b1b1b">
+<h2 style="margin:0 0 8px;color:{{ '#0b7a22' if run.status == 'ok' else ('#b54708' if run.status == 'warnung' else '#b42318') }}">Patchlauf {{ run.id }} auf {{ s.name }}: {{ state }}</h2>
+<p>{{ run.summary }}</p>
+<table cellpadding="4" style="border-collapse:collapse">
+<tr><td style="color:#666">Auslöser</td><td>{{ run.trigger }}{% if run.requested_by and run.requested_by != 'system' %} ({{ run.requested_by }}){% endif %}{% if run.reason %}: {{ run.reason }}{% endif %}</td></tr>
+<tr><td style="color:#666">Zeit</td><td>{{ started }} bis {{ finished }}</td></tr>
+<tr><td style="color:#666">Umfang</td><td>{{ 'alle Updates' if run.scope == 'alle' else 'nur Sicherheitsupdates' }}</td></tr>
+<tr><td style="color:#666">Snapshot</td><td>{{ run.snapshot_name or '–' }}</td></tr>
+<tr><td style="color:#666">Neustart</td><td>{{ 'durchgeführt' if run.rebooted else ('ausstehend' if run.reboot_pending else 'nicht nötig') }}</td></tr>
+<tr><td style="color:#666">Paketänderungen</td><td>{{ run.packages_changed }}</td></tr>
+</table>
+{% if changes %}
+<table cellpadding="4" style="border-collapse:collapse;margin-top:10px;font-size:12px">
+<tr style="background:#f3f3f3;text-align:left"><th>Paket</th><th>alt</th><th>neu</th></tr>
+{% for e in changes %}<tr style="border-top:1px solid #eee"><td>{{ e.package }}</td><td>{{ e.old_version }}</td><td>{{ e.new_version }}</td></tr>{% endfor %}
+</table>{% if more %}<p>… und {{ more }} weitere.</p>{% endif %}
+{% endif %}
+<p style="color:#666;font-size:12px;margin-top:16px"><a href="{{ base_url }}/patch-runs/{{ run.id }}">Protokoll im Patchportal</a> · Prüfsumme des Protokolls (SHA-256): {{ run.log_sha256 }}</p>
+</body></html>

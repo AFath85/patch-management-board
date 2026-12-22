@@ -46,8 +46,10 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://patchportal:${POSTGRES_PASSWORD}@db:5432/patchportal
       SCAN_SSH_KEY_PATH: /run/secrets/scan_ssh_key
+      PATCH_SSH_KEY_PATH: /run/secrets/patch_ssh_key
     volumes:
       - ./secrets/scan_ed25519:/run/secrets/scan_ssh_key:ro,z
+      - ./secrets/patch_ed25519:/run/secrets/patch_ssh_key:ro,z
     depends_on:
       db:
         condition: service_healthy

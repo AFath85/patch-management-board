@@ -12,3 +12,5 @@ cryptography==51.0.1
 httpx==0.29.0
 apscheduler==3.11.3
 cvss==3.6
+ansible-core==2.22.1
+ansible-runner==2.4.3

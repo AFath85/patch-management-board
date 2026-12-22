@@ -29,7 +29,11 @@ Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur
 - **Patch-Steuerung pro System (Stufe 3, Teil 1):** Patch-Klasse *unkritisch / kritisch / manuell*, Wartungsfenster,
   Umfang (nur Sicherheitsupdates oder alle), Neustart-Regel, Freigabepflicht, Proxmox-Snapshot (VMID),
   Zusatzschritte (VMware-VMs suspendieren, Nextcloud-Update) und Ankündigungs-Mailadressen. Wartungsfenster und
-  Sperrzeiten (Change-Freeze) unter *Wartung*. Die automatische Ausführung per Ansible folgt im nächsten Schritt.
+  Sperrzeiten (Change-Freeze) unter *Wartung*.
+- **Patchen per Ansible:** „Jetzt patchen“ (Owner, mit Begründung) und automatische Läufe für unkritische Systeme im
+  Wartungsfenster. Optional Proxmox-Snapshot vorher (wird nach einigen Tagen aufgeräumt), Neustart je nach Einstellung,
+  Prüfung auf neu ausgefallene Dienste, Nachscan, Ergebnis-Mail, Protokoll mit SHA-256-Prüfsumme unter *Patchläufe*.
+  Ankündigungs-Mails an betroffene Nutzer vor dem Fenster.
 - **Patch-Historie als ISMS-Nachweis:** Der Scan liest durchgeführte Updates ein, auch solche außerhalb des Portals
   (Debian/Ubuntu: `/var/log/apt/history.log`; RHEL-Familie: Vergleich der rpm-Paketliste mit dem vorigen Scan).
   Pro Änderung: Zeitpunkt, Paket, Version alt/neu, Auslöser, Befehl und die dadurch behobenen CVEs.

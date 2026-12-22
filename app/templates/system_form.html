@@ -48,7 +48,7 @@
       <label>Neustart
         <select name="reboot_policy">{% for k, v in REBOOT_POLICIES.items() %}<option value="{{ k }}" {{ 'selected' if s.reboot_policy == k }}>{{ v }}</option>{% endfor %}</select>
       </label>
-      <label class="check"><input type="checkbox" name="approval_required" {{ 'checked' if s.approval_required }}> Freigabe vor jedem Lauf nötig (bei „kritisch“ immer)</label>
+      <label class="check"><input type="checkbox" name="approval_required" {{ 'checked' if s.approval_required }}> Freigabe vor jedem Lauf nötig (bei „kritisch“ immer; für die Automatik bei „unkritisch“ abwählen)</label>
       <span></span>
       <label class="check"><input type="checkbox" name="snapshot_before" {{ 'checked' if s.snapshot_before }}> Proxmox-Snapshot vor dem Patchen</label>
       <label>Proxmox-VMID <input name="proxmox_vmid" type="number" min="100" value="{{ s.proxmox_vmid or '' }}" placeholder="z. B. 105"></label>
@@ -62,7 +62,7 @@
       <label>Vorab benachrichtigen (Mailadressen, durch Komma getrennt) <input name="notify_emails" value="{{ s.notify_emails or '' }}" placeholder="team-labor@firma.de, it@firma.de"></label>
       <label>Vorlauf der Ankündigung in Stunden <input name="notify_lead_hours" type="number" min="0" max="336" value="{{ s.notify_lead_hours }}"></label>
     </div>
-    <p class="muted small">Automatisches Patchen folgt im nächsten Ausbauschritt. Die Einstellungen werden schon jetzt gespeichert und im Audit-Log protokolliert.</p>
+    <p class="muted small">Automatisch gepatcht werden Systeme mit „unkritisch“, aktivem Wartungsfenster und ohne Freigabepflicht. Der Zusatzschritt „VMware-VMs suspendieren“ ist noch nicht automatisiert: Solche Systeme werden nicht über das Portal gepatcht. Bei „Nextcloud“ wird bisher nur das Betriebssystem gepatcht.</p>
   </fieldset>
   <label>Verantwortlich / Kontakt <input name="owner_contact" maxlength="255" value="{{ s.owner_contact or '' }}"></label>
   <label>Notizen <textarea name="notes" rows="3">{{ s.notes or '' }}</textarea></label>

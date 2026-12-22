@@ -55,6 +55,7 @@ class ScanResult:
     vendor_cves: list[VendorCve] = field(default_factory=list)
     host_key_fingerprint: str = ""
     apt_history: str = ""  # Rohtext aus /var/log/apt/history.log*
+    host_tz: str = ""  # Zeitzone des Systems: IANA-Name (z. B. Europe/Berlin) oder Offset wie +0100
     rpm_packages: list[tuple[str, str, int]] = field(default_factory=list)  # (name, version, installtime)
     warnings: list[str] = field(default_factory=list)
 
@@ -177,6 +178,21 @@ def parse_rpm_qa(text: str) -> dict[str, str]:
     return out
 
 
+def parse_host_tz(text: str) -> str:
+    """Ausgabe von `readlink -f /etc/localtime; date +%z` -> IANA-Name oder Offset (+HHMM)."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    for line in lines:
+        if "/zoneinfo/" in line:
+            name = line.split("/zoneinfo/", 1)[1]
+            name = name.removeprefix("posix/").removeprefix("right/")
+            if name:
+                return name
+    for line in lines:
+        if re.fullmatch(r"[+-]\d{4}", line):
+            return line
+    return ""
+
+
 # ---------- SSH ----------
 
 async def _run(conn: asyncssh.SSHClientConnection, cmd: str, check: bool = False, timeout: int = 300) -> tuple[int, str, str]:
@@ -243,6 +259,9 @@ async def scan_host(address: str, port: int, username: str, key_path: str, expec
             rc, out, _ = await _run(conn, "cat /var/log/apt/history.log 2>/dev/null; "
                                           f"for f in {pattern}; do [ -r \"$f\" ] && zcat \"$f\"; done; true")
             r.apt_history = out
+            # Zeitzone des Systems, damit die lokalen Zeitstempel der apt-Historie richtig umgerechnet werden
+            _, out, _ = await _run(conn, "readlink -f /etc/localtime 2>/dev/null; date +%z")
+            r.host_tz = parse_host_tz(out)
             if not out.strip():
                 r.warnings.append("apt-Historie (/var/log/apt/history.log) leer oder nicht lesbar. Falls nicht lesbar: "
                                   "Scan-Konto in die Gruppe adm aufnehmen (usermod -aG adm patchscan).")

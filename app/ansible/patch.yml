@@ -1,0 +1,125 @@
+# Patchlauf für ein System. Wird vom Portal-Worker über ansible-runner gestartet.
+# Variablen (vom Portal gesetzt):
+#   pp_scope: sicherheit | alle
+#   pp_reboot_policy: auto | ankuendigen | nie
+#   pp_security_packages: Liste (nur Debian/Ubuntu bei pp_scope=sicherheit)
+#   pp_min_free_mb: Mindestens freier Platz in / und /var
+- name: Patchlauf
+  hosts: ziel
+  gather_facts: false
+  become: true
+  vars:
+    pp_scope: sicherheit
+    pp_reboot_policy: ankuendigen
+    pp_security_packages: []
+    pp_min_free_mb: 500
+  tasks:
+    - name: Paketverwaltung erkennen
+      ansible.builtin.setup:
+        gather_subset: ["!all", "!min", "pkg_mgr", "distribution"]
+
+    - name: Paketverwaltung merken
+      ansible.builtin.set_fact:
+        pp_pm: "{{ ansible_facts['pkg_mgr'] }}"
+
+    - name: Freien Speicherplatz prüfen
+      ansible.builtin.shell: "df -Pm / /var | awk 'NR>1 {print $4}' | sort -n | head -1"
+      register: pp_free
+      changed_when: false
+
+    - name: Abbruch bei zu wenig Platz
+      ansible.builtin.assert:
+        that: (pp_free.stdout | int) >= (pp_min_free_mb | int)
+        fail_msg: "Zu wenig freier Speicher ({{ pp_free.stdout }} MB, benötigt {{ pp_min_free_mb }} MB). Nichts geändert."
+
+    - name: Fehlgeschlagene Dienste vorher
+      ansible.builtin.shell: "systemctl list-units --state=failed --no-legend --plain | awk '{print $1}'"
+      register: pp_failed_before
+      changed_when: false
+      failed_when: false
+
+    # ---------- Debian / Ubuntu ----------
+    - name: Paketlisten aktualisieren (apt)
+      ansible.builtin.apt:
+        update_cache: true
+        lock_timeout: 600
+      when: pp_pm == "apt"
+
+    - name: Alle Updates einspielen (apt)
+      ansible.builtin.apt:
+        upgrade: dist
+        lock_timeout: 600
+        dpkg_options: "force-confdef,force-confold"
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_MODE: a
+      register: pp_apt_all
+      when: pp_pm == "apt" and pp_scope == "alle"
+
+    - name: Sicherheitsupdates einspielen (apt)
+      ansible.builtin.apt:
+        name: "{{ pp_security_packages }}"
+        state: latest
+        only_upgrade: true
+        lock_timeout: 600
+        dpkg_options: "force-confdef,force-confold"
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_MODE: a
+      register: pp_apt_sec
+      when: pp_pm == "apt" and pp_scope == "sicherheit" and (pp_security_packages | length) > 0
+
+    - name: Neustart nötig? (apt)
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: pp_rr_apt
+      when: pp_pm == "apt"
+
+    # ---------- RHEL-Familie ----------
+    - name: Updates einspielen (dnf)
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        update_only: true
+        security: "{{ pp_scope == 'sicherheit' }}"
+      register: pp_dnf
+      when: pp_pm in ["dnf", "dnf5", "yum"]
+
+    - name: Neustart nötig? (dnf)
+      ansible.builtin.command: needs-restarting -r
+      register: pp_rr_dnf
+      changed_when: false
+      failed_when: false
+      when: pp_pm in ["dnf", "dnf5", "yum"]
+
+    # ---------- Neustart ----------
+    - name: Neustart-Bedarf festhalten
+      ansible.builtin.set_fact:
+        pp_reboot_needed: >-
+          {{ (pp_pm == 'apt' and (pp_rr_apt.stat.exists | default(false)))
+             or (pp_pm != 'apt' and (pp_rr_dnf.rc | default(0)) == 1) }}
+
+    - name: Neustart
+      ansible.builtin.reboot:
+        reboot_timeout: 900
+        msg: "Neustart nach Updates durch Patchportal"
+      register: pp_reboot
+      when: pp_reboot_needed | bool and pp_reboot_policy == "auto"
+
+    # ---------- Nachkontrolle ----------
+    - name: Fehlgeschlagene Dienste nachher
+      ansible.builtin.shell: "systemctl list-units --state=failed --no-legend --plain | awk '{print $1}'"
+      register: pp_failed_after
+      changed_when: false
+      failed_when: false
+
+    - name: Ergebnis an das Portal melden
+      ansible.builtin.set_stats:
+        per_host: false
+        data:
+          pp_pkg_mgr: "{{ pp_pm }}"
+          pp_changed: "{{ (pp_apt_all is changed) or (pp_apt_sec is changed) or (pp_dnf is changed) }}"
+          pp_reboot_needed: "{{ pp_reboot_needed | bool }}"
+          pp_rebooted: "{{ pp_reboot is defined and (pp_reboot.rebooted | default(false)) }}"
+          pp_new_failed_units: "{{ pp_failed_after.stdout_lines | difference(pp_failed_before.stdout_lines) }}"
+          pp_free_mb: "{{ pp_free.stdout | int }}"
