@@ -1,7 +1,7 @@
 # Installationsanleitung Patchportal
 
 Diese Anleitung führt vom leeren Proxmox-Host bis zum ersten Scan. Rechne mit ein bis zwei Stunden.
-Platzhalter wie `patchportal.firma.local` oder `192.168.10.50` durch eigene Werte ersetzen.
+Platzhalter wie `patchportal.firma.local` oder `192.168.6.78` (IP der Portal-VM) durch eigene Werte ersetzen.
 
 **Inhalt**
 
@@ -263,7 +263,7 @@ Der tägliche Scan nutzt **ein technisches Konto** mit SSH-Schlüssel und minima
 Auf jedem Linux-System als root (IP der Portal-VM anpassen):
 
 ```bash
-PORTAL_IP=192.168.10.50
+PORTAL_IP=192.168.6.78
 PUBKEY='ssh-ed25519 AAAA... patchscan@patchportal'     # Inhalt von secrets/scan_ed25519.pub
 
 useradd --system --create-home --shell /bin/bash patchscan
@@ -315,7 +315,7 @@ Paketinstallationen root erfordern. Der Schlüssel funktioniert nur von der IP d
 über das Portal gepatcht werden soll, als root:
 
 ```bash
-PORTAL_IP=192.168.10.50                                     # IP der Portal-VM
+PORTAL_IP=192.168.6.78                                     # IP der Portal-VM
 PUBKEY='ssh-ed25519 AAAA... patchadm@patchportal'           # Inhalt von secrets/patch_ed25519.pub
 
 id patchadm >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash patchadm
