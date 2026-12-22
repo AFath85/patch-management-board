@@ -30,6 +30,9 @@ Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur
   Umfang (nur Sicherheitsupdates oder alle), Neustart-Regel, Freigabepflicht, Proxmox-Snapshot (VMID),
   Zusatzschritte (VMware-VMs suspendieren, Nextcloud-Update) und Ankündigungs-Mailadressen. Wartungsfenster und
   Sperrzeiten (Change-Freeze) unter *Wartung*.
+- **Systemgruppen:** gleichartige Systeme unter *Gruppen* oder direkt beim Anlegen zusammenfassen. Patch-Klasse, Fenster,
+  Umfang, Neustart, Freigabe und Ankündigung gelten dann für die ganze Gruppe, einzelne Systeme können abweichen.
+  „Gruppe jetzt patchen“ plant für alle bereiten Mitglieder einen Lauf ein.
 - **Patchen per Ansible:** „Jetzt patchen“ (Owner, mit Begründung) und automatische Läufe für unkritische Systeme im
   Wartungsfenster. Optional Proxmox-Snapshot vorher (wird nach einigen Tagen aufgeräumt), Neustart je nach Einstellung,
   Prüfung auf neu ausgefallene Dienste, Nachscan, Ergebnis-Mail, Protokoll mit SHA-256-Prüfsumme unter *Patchläufe*.

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Gruppen{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Gruppen</h1>
+  {% if user.is_owner %}<a class="btn primary" href="/groups/new">Gruppe anlegen</a>{% endif %}
+</div>
+<table class="tbl">
+  <thead><tr><th>Name</th><th>Systeme</th><th>Patch-Klasse</th><th>Wartungsfenster</th><th>Nächster Termin</th><th>Umfang / Neustart</th></tr></thead>
+  <tbody>
+  {% for g in groups %}
+  <tr>
+    <td><a href="/groups/{{ g.id }}">{{ g.name }}</a>{% if g.description %}<br><span class="muted small">{{ g.description }}</span>{% endif %}</td>
+    <td>{% for s in g.systems %}<a href="/systems/{{ s.id }}">{{ s.name }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">keine</span>{% endfor %}</td>
+    <td><span class="badge pc-{{ g.patch_class }}">{{ g.patch_class }}</span></td>
+    <td>{% if g.maintenance_window %}{{ g.maintenance_window.name }}<br><span class="muted small">{{ g.maintenance_window|window_text }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+    <td class="small">{% if windows[g.id] %}{{ windows[g.id][0]|dt }}{% else %}<span class="muted">–</span>{% endif %}</td>
+    <td class="small">{{ PATCH_SCOPES[g.patch_scope] }}<br>{{ REBOOT_POLICIES[g.reboot_policy] }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6" class="muted">Noch keine Gruppen. Eine Gruppe fasst gleichartige Systeme zusammen, die nach denselben Regeln gepatcht werden.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -7,7 +7,7 @@
   {% if user.is_owner %}<a class="btn primary" href="/systems/new">System anlegen</a>{% endif %}
 </div>
 <table class="tbl">
-  <thead><tr><th>Name</th><th>Adresse</th><th>Betriebssystem</th><th>Schutzbedarf</th><th>Patch-Klasse</th><th>Nächstes Fenster</th><th class="num">Updates</th><th>Offene Findings</th><th>Letzter Scan</th></tr></thead>
+  <thead><tr><th>Name</th><th>Adresse</th><th>Betriebssystem</th><th>Schutzbedarf</th><th>Gruppe</th><th>Patch-Klasse</th><th>Nächstes Fenster</th><th class="num">Updates</th><th>Offene Findings</th><th>Letzter Scan</th></tr></thead>
   <tbody>
   {% for s in systems %}
   <tr>
@@ -17,6 +17,7 @@
     <td class="mono">{{ s.address }}</td>
     <td>{{ s.os_name or s.os_family }}</td>
     <td>{{ s.protection_need|replace('_', ' ') }}</td>
+    <td>{% if s.group %}<a href="/groups/{{ s.group_id }}">{{ s.group.name }}</a>{% if not s.group_policy %}<br><span class="muted small">eigene Einstellungen</span>{% endif %}{% else %}<span class="muted">–</span>{% endif %}</td>
     <td><span class="badge pc-{{ s.patch_class }}">{{ s.patch_class }}</span></td>
     <td class="small">{% if windows[s.id] %}{{ windows[s.id][0]|dt }}{% elif s.maintenance_window %}<span class="muted">keins geplant</span>{% else %}<span class="muted">–</span>{% endif %}</td>
     <td class="num">{{ upd.get(s.id, 0) }}</td>
@@ -24,7 +25,7 @@
     <td>{{ scanstatus(s) }} <span class="muted small">{{ s.last_scan_at|dt }}</span></td>
   </tr>
   {% else %}
-  <tr><td colspan="9" class="muted">Noch keine Systeme angelegt.</td></tr>
+  <tr><td colspan="10" class="muted">Noch keine Systeme angelegt.</td></tr>
   {% endfor %}
   </tbody>
 </table>
