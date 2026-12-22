@@ -39,6 +39,7 @@
 <section class="card">
   <h2>Patchen und Wartung</h2>
   <dl class="kv">
+    <dt>Gruppe</dt><dd>{% if s.group %}<a href="/groups/{{ s.group_id }}">{{ s.group.name }}</a> <span class="muted small">{{ 'Einstellungen kommen aus der Gruppe' if s.group_policy else 'mit eigenen Einstellungen' }}</span>{% else %}–{% endif %}</dd>
     <dt>Patch-Klasse</dt><dd><span class="badge pc-{{ s.patch_class }}">{{ s.patch_class }}</span> <span class="muted small">{{ PATCH_CLASSES[s.patch_class] }}</span></dd>
     <dt>Wartungsfenster</dt><dd>{% if s.maintenance_window %}{{ s.maintenance_window.name }} · {{ s.maintenance_window|window_text }}{% if not s.maintenance_window.active %} <span class="muted">(inaktiv)</span>{% endif %}{% else %}–{% endif %}</dd>
     <dt>Nächster Termin</dt><dd>{% if next_window %}{{ next_window[0]|dt }} bis {{ next_window[1]|dt }}{% else %}–{% endif %}</dd>

@@ -3,12 +3,13 @@
 {% block content %}
 <h1>Patchläufe</h1>
 <table class="tbl">
-  <thead><tr><th>#</th><th>System</th><th>Auslöser</th><th>Eingeplant</th><th>Beendet</th><th>Status</th><th class="num">Pakete</th><th>Neustart</th><th>Zusammenfassung</th></tr></thead>
+  <thead><tr><th>#</th><th>System</th><th>Gruppe</th><th>Auslöser</th><th>Eingeplant</th><th>Beendet</th><th>Status</th><th class="num">Pakete</th><th>Neustart</th><th>Zusammenfassung</th></tr></thead>
   <tbody>
   {% for r in runs %}
     <tr>
       <td><a href="/patch-runs/{{ r.id }}">{{ r.id }}</a></td>
       <td><a href="/systems/{{ r.system_id }}">{{ r.system.name }}</a></td>
+      <td>{% if r.group %}<a href="/groups/{{ r.group_id }}">{{ r.group.name }}</a>{% else %}<span class="muted">–</span>{% endif %}</td>
       <td>{{ r.trigger }}{% if r.trigger == 'manuell' %}<br><span class="muted small">{{ r.requested_by }}</span>{% endif %}</td>
       <td class="small">{{ r.created_at|dt }}</td>
       <td class="small">{{ r.finished_at|dt }}</td>
@@ -18,7 +19,7 @@
       <td class="small">{{ r.summary|truncate(140) }}</td>
     </tr>
   {% else %}
-    <tr><td colspan="9" class="muted">Noch keine Patchläufe.</td></tr>
+    <tr><td colspan="10" class="muted">Noch keine Patchläufe.</td></tr>
   {% endfor %}
   </tbody>
 </table>

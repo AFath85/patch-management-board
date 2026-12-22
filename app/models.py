@@ -32,6 +32,9 @@ REBOOT_POLICIES = {
     "ankuendigen": "nur ankündigen, Neustart manuell",
     "nie": "nie neu starten",
 }
+# Einstellungen, die eine Systemgruppe an ihre Mitglieder weitergibt. Snapshot, VMID und Zusatzschritte bleiben pro System.
+GROUP_POLICY_FIELDS = ("patch_class", "maintenance_window_id", "patch_scope", "reboot_policy", "approval_required",
+                       "notify_emails", "notify_lead_hours")
 # Vor-/Nach-Schritte (spätere Ansible-Rollen)
 PATCH_HOOKS = {
     "vmware_suspend": "VMware-Workstation-VMs der Nutzer vorher suspendieren",
@@ -95,6 +98,11 @@ class System(Base):
     kernel: Mapped[str] = mapped_column(String(120), default="")
     reboot_required: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # Gruppe. Bei group_policy=True sind die GROUP_POLICY_FIELDS eine Kopie der Gruppeneinstellungen.
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("system_groups.id", ondelete="SET NULL"), nullable=True, index=True)
+    group_policy: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
     # Patch-Steuerung
     patch_class: Mapped[str] = mapped_column(String(20), default="manuell", server_default="manuell")
     maintenance_window_id: Mapped[int | None] = mapped_column(
@@ -112,10 +120,46 @@ class System(Base):
     # Start des Wartungsfensters, für das zuletzt eine Ankündigung verschickt wurde
     announced_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    group = relationship("SystemGroup", back_populates="systems")
     maintenance_window = relationship("MaintenanceWindow", back_populates="systems")
     findings = relationship("Finding", back_populates="system", cascade="all, delete-orphan")
     updates = relationship("PendingUpdate", back_populates="system", cascade="all, delete-orphan")
     credentials = relationship("Credential", back_populates="system", cascade="all, delete-orphan")
+
+
+class SystemGroup(Base):
+    """Gruppe gleichartiger Systeme mit gemeinsamen Patch-Einstellungen.
+
+    Die Einstellungen werden beim Speichern in die Mitglieder kopiert (apply_group_policy). Planung und Ausführung
+    lesen deshalb weiterhin nur das einzelne System.
+    """
+    __tablename__ = "system_groups"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    patch_class: Mapped[str] = mapped_column(String(20), default="manuell")
+    maintenance_window_id: Mapped[int | None] = mapped_column(
+        ForeignKey("maintenance_windows.id", ondelete="SET NULL"), nullable=True)
+    patch_scope: Mapped[str] = mapped_column(String(20), default="sicherheit")
+    reboot_policy: Mapped[str] = mapped_column(String(20), default="ankuendigen")
+    approval_required: Mapped[bool] = mapped_column(Boolean, default=True)
+    notify_emails: Mapped[str] = mapped_column(Text, default="")
+    notify_lead_hours: Mapped[int] = mapped_column(Integer, default=24)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    maintenance_window = relationship("MaintenanceWindow", back_populates="groups")
+    systems = relationship("System", back_populates="group", order_by="System.name")
+
+
+def apply_group_policy(system: System, group: SystemGroup) -> dict:
+    """Kopiert die Gruppeneinstellungen in das System. Rückgabe: Änderungen für das Audit-Log."""
+    changes = {}
+    for field in GROUP_POLICY_FIELDS:
+        old, new = getattr(system, field), getattr(group, field)
+        if old != new:
+            changes[field] = {"alt": old, "neu": new}
+            setattr(system, field, new)
+    return changes
 
 
 class MaintenanceWindow(Base):
@@ -131,6 +175,7 @@ class MaintenanceWindow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     systems = relationship("System", back_populates="maintenance_window")
+    groups = relationship("SystemGroup", back_populates="maintenance_window")
 
     @property
     def weekday_list(self) -> list[int]:
@@ -192,6 +237,9 @@ class PatchRun(Base):
     __table_args__ = (Index("ix_patch_runs_status", "status"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), index=True)
+    # Gruppe des Systems beim Einplanen (Automatik) bzw. Gruppe, für die der Lauf gestartet wurde (manuell)
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("system_groups.id", ondelete="SET NULL"), nullable=True, index=True)
     trigger: Mapped[str] = mapped_column(String(20))  # automatisch | manuell
     requested_by: Mapped[str] = mapped_column(String(255), default="")
     reason: Mapped[str] = mapped_column(Text, default="")
@@ -215,6 +263,7 @@ class PatchRun(Base):
     log_sha256: Mapped[str] = mapped_column(String(64), default="")
 
     system = relationship("System")
+    group = relationship("SystemGroup")
 
 
 class Credential(Base):

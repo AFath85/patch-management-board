@@ -1,0 +1,22 @@
+{# Patch-Einstellungen, gemeinsam für System und Gruppe. Erwartet: p (System oder Gruppe), windows #}
+<div class="grid2">
+  <label>Patch-Klasse
+    <select name="patch_class" id="patch_class">{% for k, v in PATCH_CLASSES.items() %}<option value="{{ k }}" {{ 'selected' if p.patch_class == k }}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Wartungsfenster
+    <select name="maintenance_window_id">
+      <option value="">– keins –</option>
+      {% for w in windows %}<option value="{{ w.id }}" {{ 'selected' if p.maintenance_window_id == w.id }}>{{ w.name }} ({{ w|window_text }}){{ '' if w.active else ' – inaktiv' }}</option>{% endfor %}
+    </select>
+    <span class="muted small">{% if not windows %}Noch keine Fenster angelegt. {% endif %}<a href="/maintenance">Wartungsfenster verwalten</a>. Pflicht bei kritischen Systemen.</span>
+  </label>
+  <label>Umfang
+    <select name="patch_scope">{% for k, v in PATCH_SCOPES.items() %}<option value="{{ k }}" {{ 'selected' if p.patch_scope == k }}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Neustart
+    <select name="reboot_policy">{% for k, v in REBOOT_POLICIES.items() %}<option value="{{ k }}" {{ 'selected' if p.reboot_policy == k }}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label class="check"><input type="checkbox" name="approval_required" {{ 'checked' if p.approval_required }}> Freigabe vor jedem Lauf nötig (bei „kritisch“ immer; für die Automatik bei „unkritisch“ abwählen)</label>
+  <label>Vorab benachrichtigen (Mailadressen, durch Komma getrennt) <input name="notify_emails" value="{{ p.notify_emails or '' }}" placeholder="team-labor@firma.de, it@firma.de"></label>
+  <label>Vorlauf der Ankündigung in Stunden <input name="notify_lead_hours" type="number" min="0" max="336" value="{{ p.notify_lead_hours }}"></label>
+</div>

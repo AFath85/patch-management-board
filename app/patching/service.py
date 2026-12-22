@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..config import settings
 from ..maintenance import occurrences
-from ..models import ChangeFreeze, PatchHistoryEntry, PatchRun, PendingUpdate, System
+from ..models import ChangeFreeze, PatchHistoryEntry, PatchRun, PendingUpdate, System, SystemGroup
 from . import proxmox
 from .executor import ExecResult, PatchError, pinned_known_hosts, run_playbook
 
@@ -76,7 +76,8 @@ def _has_active_run(db: Session, system_id: int) -> bool:
                                                 PatchRun.status.in_(ACTIVE_STATES)).limit(1)).first() is not None
 
 
-def queue_manual(db: Session, system: System, actor: str, reason: str, actor_kw: dict | None = None) -> PatchRun:
+def queue_manual(db: Session, system: System, actor: str, reason: str, actor_kw: dict | None = None,
+                 group: SystemGroup | None = None) -> PatchRun:
     blocker = manual_blocker(system)
     if blocker:
         raise PatchError(blocker)
@@ -84,14 +85,40 @@ def queue_manual(db: Session, system: System, actor: str, reason: str, actor_kw:
         raise PatchError("Für dieses System läuft oder wartet bereits ein Patchlauf.")
     if not reason.strip():
         raise PatchError("Bitte eine Begründung angeben (wird im Audit-Log festgehalten).")
-    run = PatchRun(system_id=system.id, trigger="manuell", requested_by=actor, reason=reason.strip()[:2000],
+    run = PatchRun(system_id=system.id, group_id=group.id if group else None, trigger="manuell", requested_by=actor, reason=reason.strip()[:2000],
                    scope=system.patch_scope, reboot_policy=system.reboot_policy, status="wartend")
     db.add(run)
     db.flush()
     audit.log_event(db, "patch.queue", system=system, details={
         "lauf": run.id, "ausloeser": "manuell", "begruendung": run.reason, "umfang": run.scope,
-        "neustart": run.reboot_policy, "klasse": system.patch_class}, **(actor_kw or {"actor": actor}))
+        "neustart": run.reboot_policy, "klasse": system.patch_class,
+        **({"gruppe": group.name} if group else {})}, **(actor_kw or {"actor": actor}))
     return run
+
+
+def group_member_blocker(db: Session, system: System) -> str | None:
+    """Grund, warum dieses Mitglied bei einem Gruppenlauf jetzt übersprungen würde, sonst None."""
+    if _has_active_run(db, system.id):
+        return "Es läuft oder wartet bereits ein Patchlauf."
+    return manual_blocker(system)
+
+
+def queue_group(db: Session, group: SystemGroup, actor: str, reason: str,
+                actor_kw: dict | None = None) -> tuple[list[PatchRun], list[tuple[System, str]]]:
+    """Plant für jedes patchbare Mitglied einen Lauf ein. Rückgabe: (Läufe, übersprungene Systeme mit Grund)."""
+    if not reason.strip():
+        raise PatchError("Bitte eine Begründung angeben (wird im Audit-Log festgehalten).")
+    runs, skipped = [], []
+    for s in list(group.systems):
+        blocker = group_member_blocker(db, s)
+        if blocker:
+            skipped.append((s, blocker))
+        else:
+            runs.append(queue_manual(db, s, actor, reason, actor_kw, group=group))
+    if not runs:
+        raise PatchError("Kein System der Gruppe kann gepatcht werden. "
+                         + " ".join(f"{s.name}: {why}" for s, why in skipped))
+    return runs, skipped
 
 
 def _freezes(db: Session) -> list[ChangeFreeze]:
@@ -120,14 +147,15 @@ def schedule_auto(db: Session, at: datetime | None = None) -> list[PatchRun]:
             continue
         if not relevant_updates(db, s, s.patch_scope):
             continue
-        run = PatchRun(system_id=s.id, trigger="automatisch", requested_by="system", scope=s.patch_scope,
+        run = PatchRun(system_id=s.id, group_id=s.group_id, trigger="automatisch", requested_by="system", scope=s.patch_scope,
                        reboot_policy=s.reboot_policy, status="wartend", window_start=start,
                        not_after=end - timedelta(minutes=settings.patch_min_window_minutes))
         db.add(run)
         db.flush()
         audit.log_event(db, "patch.queue", system=s, commit=False, details={
             "lauf": run.id, "ausloeser": "automatisch", "fenster": s.maintenance_window.name,
-            "fenster_beginn": start.isoformat(), "umfang": run.scope, "neustart": run.reboot_policy})
+            "fenster_beginn": start.isoformat(), "umfang": run.scope, "neustart": run.reboot_policy,
+            **({"gruppe": s.group.name} if s.group else {})})
         created.append(run)
     db.commit()
     return created

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}{{ 'Gruppe anlegen' if is_new else 'Gruppe bearbeiten' }}{% endblock %}
+{% block content %}
+<h1>{{ 'Gruppe anlegen' if is_new else 'Gruppe bearbeiten: ' ~ g.name }}</h1>
+<form method="post" class="form card">
+  {{ csrf_field(csrf) }}
+  <div class="grid2">
+    <label>Name <input name="name" required maxlength="120" value="{{ g.name or '' }}" placeholder="z. B. Webserver"></label>
+    <label>Beschreibung <input name="description" value="{{ g.description or '' }}"></label>
+  </div>
+  <fieldset>
+    <legend>Patchen und Wartung</legend>
+    {% with p = g %}{% include "_policy_fields.html" %}{% endwith %}
+    <p class="muted small">Gilt für alle Systeme der Gruppe, außer für solche mit eigenen Einstellungen. Snapshot, Proxmox-VMID und Zusatzschritte werden weiter am einzelnen System eingestellt.</p>
+  </fieldset>
+  <fieldset>
+    <legend>Systeme in dieser Gruppe</legend>
+    {% for s in systems %}
+    <label class="check"><input type="checkbox" name="system_ids" value="{{ s.id }}" {{ 'checked' if g.id and s.group_id == g.id }}> {{ s.name }} <span class="muted small">{{ s.address }}{% if s.os_name %} · {{ s.os_name }}{% endif %}{% if s.group and s.group_id != g.id %} · bisher in {{ s.group.name }}{% elif s.group and not s.group_policy %} · eigene Einstellungen{% endif %}</span></label>
+    {% else %}
+    <p class="muted small">Noch keine Systeme angelegt.</p>
+    {% endfor %}
+    <p class="muted small">Neu hinzugefügte Systeme übernehmen die Einstellungen der Gruppe. Entfernte Systeme behalten die zuletzt gültigen Einstellungen.</p>
+  </fieldset>
+  <div class="actions">
+    <button class="btn primary">Speichern</button>
+    <a class="btn" href="{{ '/groups' if is_new else '/groups/' ~ g.id }}">Abbrechen</a>
+  </div>
+</form>
+{% if not is_new %}
+<form method="post" action="/groups/{{ g.id }}/delete" class="card danger">
+  {{ csrf_field(csrf) }}
+  <h2>Gruppe löschen</h2>
+  <p>Die Systeme bleiben erhalten und behalten ihre bisherigen Patch-Einstellungen.</p>
+  <label class="check"><input type="checkbox" required> Ja, Gruppe {{ g.name }} löschen</label>
+  <button class="btn danger">Löschen</button>
+</form>
+{% endif %}
+{% endblock %}
