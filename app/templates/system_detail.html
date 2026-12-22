@@ -45,7 +45,7 @@
     <dt>Umfang / Neustart</dt><dd>{{ PATCH_SCOPES[s.patch_scope] }} · {{ REBOOT_POLICIES[s.reboot_policy] }}</dd>
     <dt>Freigabe nötig</dt><dd>{{ 'ja' if s.approval_required else 'nein' }}</dd>
     <dt>Snapshot vorher</dt><dd>{% if s.snapshot_before %}ja (Proxmox-VMID {{ s.proxmox_vmid }}){% else %}nein{% endif %}</dd>
-    {% if s.patch_hooks %}<dt>Zusatzschritte</dt><dd>{% for h in s.patch_hooks.split(',') %}{{ PATCH_HOOKS.get(h, h) }}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>{% endif %}
+    {% if s.patch_hooks %}<dt>Zusatzschritte</dt><dd>{% for h in s.patch_hooks.split(',') %}{{ PATCH_HOOKS.get(h, h) }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if "vmware_suspend" in s.patch_hooks %}<br><span class="muted small">VM-Passwort: {{ "hinterlegt (verschlüsselt)" if s.vm_password_sealed else "nicht hinterlegt" }}</span>{% endif %}</dd>{% endif %}
     <dt>Ankündigung</dt><dd>{% if s.notify_emails %}{{ s.notify_emails }} · {{ s.notify_lead_hours }} h vorher{% else %}–{% endif %}</dd>
     <dt>Automatik</dt><dd>{% if auto_blocker %}<span class="muted">aus: {{ auto_blocker }}</span>{% else %}<span class="state ok">aktiv</span> · nächster Lauf im Fenster, sofern dann Updates anstehen ({{ relevant }} jetzt){% endif %}</dd>
   </dl>

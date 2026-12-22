@@ -142,7 +142,8 @@ def test_web_maintenance_and_patch_fields(client, db):
 
     r = client.post("/systems/new", data=_system_form(
         tok, patch_class="kritisch", maintenance_window_id=str(w.id), snapshot_before="on", proxmox_vmid="105",
-        patch_hooks=["vmware_suspend", "unbekannt"], notify_emails="labor@firma.de; it@firma.de"),
+        patch_hooks=["vmware_suspend", "unbekannt"], notify_emails="labor@firma.de; it@firma.de",
+        vm_password="vm-geheim"),
         follow_redirects=False)
     assert r.status_code == 303
     s = db.query(System).one()
@@ -150,6 +151,21 @@ def test_web_maintenance_and_patch_fields(client, db):
     assert s.patch_class == "kritisch" and s.approval_required is True  # bei kritisch erzwungen
     assert s.patch_hooks == "vmware_suspend" and s.notify_emails == "labor@firma.de, it@firma.de"
     assert s.proxmox_vmid == 105 and s.maintenance_window_id == w.id
+    from app.patching.secrets import unseal_vm_password
+    assert "vm-geheim" not in s.vm_password_sealed and unseal_vm_password(s.id, s.vm_password_sealed) == "vm-geheim"
+    assert "vm-geheim" not in " ".join(str(e.details) for e in db.query(AuditEvent))
+    sealed = s.vm_password_sealed
+    # Bearbeiten ohne Passwort behält es, Löschen entfernt es
+    form = _system_form(tok, patch_class="kritisch", maintenance_window_id=str(w.id), snapshot_before="on",
+                        proxmox_vmid="105", patch_hooks=["vmware_suspend"])
+    assert client.post(f"/systems/{s.id}/edit", data=form, follow_redirects=False).status_code == 303
+    db.refresh(s)
+    assert s.vm_password_sealed == sealed
+    assert "VM-Passwort: hinterlegt" in client.get(f"/systems/{s.id}").text
+    form["vm_password_clear"] = "on"
+    assert client.post(f"/systems/{s.id}/edit", data=form, follow_redirects=False).status_code == 303
+    db.refresh(s)
+    assert s.vm_password_sealed == ""
 
     page = client.get(f"/systems/{s.id}").text
     assert "Patch-Historie" in page and "Dienstag abends" in page and "VMware-Workstation" in page

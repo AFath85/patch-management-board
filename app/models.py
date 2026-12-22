@@ -34,7 +34,8 @@ REBOOT_POLICIES = {
 }
 # Vor-/Nach-Schritte (spätere Ansible-Rollen)
 PATCH_HOOKS = {
-    "vmware_suspend": "VMware-Workstation-VMs der Nutzer vorher suspendieren",
+    "firewall_open": "Ausgehende Firewall (iptables OUTPUT) für das Patchen öffnen, danach exakt wiederherstellen",
+    "vmware_suspend": "VMware-Workstation-VMs der Nutzer vorher suspendieren, danach Kernelmodule neu bauen",
     "nextcloud_app": "Nextcloud-Anwendung aktualisieren (Wartungsmodus, Updater, occ)",
 }
 # Paketquellen, deren Sicherheitsmeldungen die CVE-Prüfung kennt (Debian/Ubuntu über OSV).
@@ -109,6 +110,8 @@ class System(Base):
     notify_lead_hours: Mapped[int] = mapped_column(Integer, default=24, server_default="24")
     # Paketstand des letzten Scans als JSON {paket: version}; Basis für den Vergleich bei rpm-Systemen
     installed_snapshot: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Passwort verschlüsselter VMware-VMs (z. B. Win11 mit vTPM), versiegelt wie Zugangsdaten (JSON, base64)
+    vm_password_sealed: Mapped[str] = mapped_column(Text, default="", server_default="")
     # Start des Wartungsfensters, für das zuletzt eine Ankündigung verschickt wurde
     announced_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

@@ -81,13 +81,21 @@ def run_playbook(address: str, port: int, known_hosts: str, extravars: dict, tim
             settings={"suppress_ansible_output": True},
         )
         stats: dict = {}
+        failed_msgs: list[str] = []
         for ev in r.events:
+            data = ev.get("event_data") or {}
             if ev.get("event") == "playbook_on_stats":
-                stats = (ev.get("event_data") or {}).get("artifact_data") or {}
+                stats = data.get("artifact_data") or {}
+            elif ev.get("event") in ("runner_on_failed", "runner_on_unreachable") and not data.get("ignore_errors"):
+                msg = str((data.get("res") or {}).get("msg") or "").strip()
+                if msg and "censored" not in msg:
+                    failed_msgs.append(f"{data.get('task', '')}: {msg[:500]}")
         log = "\n".join(x for x in lines if x)
         ok = r.status == "successful" and r.rc == 0
         err = "" if ok else (f"Zeitüberschreitung nach {timeout or settings.patch_timeout_seconds} s"
                              if r.status == "timeout" else f"Ansible-Status {r.status}, Rückgabewert {r.rc}")
+        if failed_msgs and not ok:
+            err = " | ".join(failed_msgs[:3]) + f" ({err})"
         return ExecResult(ok=ok, log=log, stats=json.loads(json.dumps(stats, default=str)), error=err)
     finally:
         shutil.rmtree(work, ignore_errors=True)

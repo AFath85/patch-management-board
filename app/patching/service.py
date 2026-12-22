@@ -14,13 +14,16 @@ from ..config import settings
 from ..maintenance import occurrences
 from ..models import ChangeFreeze, PatchHistoryEntry, PatchRun, PendingUpdate, System
 from . import proxmox
+from .secrets import unseal_vm_password
 from .executor import ExecResult, PatchError, pinned_known_hosts, run_playbook
 
 log = logging.getLogger(__name__)
 
 ACTIVE_STATES = ("wartend", "laeuft")
-BLOCKING_HOOKS = {"vmware_suspend": "VMware-VMs suspendieren"}
+BLOCKING_HOOKS: dict[str, str] = {}
 UNSUPPORTED_HOOKS = {"nextcloud_app": "Nextcloud-Anwendung aktualisieren"}
+# Zusatzschritte, die das Playbook selbst ausführt
+PLAYBOOK_HOOKS = ("firewall_open", "vmware_suspend")
 
 
 def now() -> datetime:
@@ -233,8 +236,17 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
                 px.close()
 
         sec_pkgs = sorted({u.package for u in relevant_updates(db, s, "sicherheit")}) if run.scope == "sicherheit" else []
+        hooks = [h for h in hooks_of(s) if h in PLAYBOOK_HOOKS]
         extravars = {"pp_scope": run.scope, "pp_reboot_policy": run.reboot_policy,
-                     "pp_security_packages": sec_pkgs, "pp_min_free_mb": settings.patch_min_free_mb}
+                     "pp_security_packages": sec_pkgs, "pp_min_free_mb": settings.patch_min_free_mb,
+                     "pp_hooks": hooks, "pp_fw_failsafe_seconds": settings.patch_timeout_seconds + 600}
+        if "vmware_suspend" in hooks:
+            # Klartext nur hier im Speicher und als no_log-Variable im Playbook; nie im Protokoll
+            extravars["pp_vm_password"] = unseal_vm_password(s.id, s.vm_password_sealed)
+            if not extravars["pp_vm_password"]:
+                note("Hinweis: Kein VM-Passwort hinterlegt. Verschlüsselte VMs können nicht suspendiert werden.")
+        if hooks:
+            note("Zusatzschritte: " + ", ".join(hooks))
         note("Starte Ansible …")
         ansible_started = True
         res: ExecResult = (executor or run_playbook)(s.address, s.ssh_port, known_hosts, extravars)
@@ -244,9 +256,27 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
         need = str(st.get("pp_reboot_needed", "")).lower() == "true"
         run.reboot_pending = need and not run.rebooted
         new_failed = st.get("pp_new_failed_units") or []
+        vms = st.get("pp_vms_suspended") or []
+        hook_parts = []
+        if "vmware_suspend" in hooks:
+            hook_parts.append(f"{len(vms)} VM(s) suspendiert" + (": " + ", ".join(map(str, vms)) if vms else "")
+                              + (". Die VMs werden nicht automatisch fortgesetzt, die Nutzer starten sie selbst."
+                                 if vms else "."))
+            if str(st.get("pp_vm_modules_rebuilt", "")).lower() == "true":
+                hook_parts.append("VMware-Kernelmodule neu gebaut (vmware-modconfig).")
+        fw_closed = str(st.get("pp_fw_closed", "")).lower() == "true"
+        if "firewall_open" in hooks or "vmware_suspend" in hooks:
+            if fw_closed:
+                hook_parts.append("Firewall-Regeln des Portals wieder entfernt.")
+            else:
+                hook_parts.append("ACHTUNG: Firewall-Regeln des Portals konnten nicht bestätigt entfernt werden. "
+                                  "Bitte prüfen (iptables -S | grep patchportal). Spätestens der Neustart oder "
+                                  "der Sicherheits-Timer entfernt sie.")
         if not res.ok:
+            if hook_parts:
+                raise PatchError((res.error or "Ansible-Lauf fehlgeschlagen").rstrip(".") + ". " + " ".join(hook_parts))
             raise PatchError(res.error or "Ansible-Lauf fehlgeschlagen.")
-        status = "warnung" if (new_failed or run.reboot_pending) else "ok"
+        status = "warnung" if (new_failed or run.reboot_pending or (hooks and not fw_closed)) else "ok"
         parts = ["Updates eingespielt." if str(st.get("pp_changed", "")).lower() == "true" else "Keine Änderungen nötig."]
         if run.rebooted:
             parts.append("System wurde neu gestartet.")
@@ -254,6 +284,7 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
             parts.append("Neustart nötig, laut Einstellung nicht automatisch durchgeführt.")
         if new_failed:
             parts.append("Neu fehlgeschlagene Dienste: " + ", ".join(map(str, new_failed)))
+        parts += hook_parts
         if skipped_hooks:
             parts.append("Nicht automatisiert: " + ", ".join(skipped_hooks) + ".")
         summary = " ".join(parts)
