@@ -28,7 +28,7 @@ Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur
   Verlauf über 90 Tage, Top-CVEs.
 - **Patch-Steuerung pro System (Stufe 3, Teil 1):** Patch-Klasse *unkritisch / kritisch / manuell*, Wartungsfenster,
   Umfang (nur Sicherheitsupdates oder alle), Neustart-Regel, Freigabepflicht, Proxmox-Snapshot (VMID),
-  Zusatzschritte (VMware-VMs suspendieren, Nextcloud-Update) und Ankündigungs-Mailadressen. Wartungsfenster und
+  Zusatzschritte (Firewall öffnen, VMware-VMs suspendieren mit verschlüsseltem VM-Passwort, Nextcloud-Update) und Ankündigungs-Mailadressen. Wartungsfenster und
   Sperrzeiten (Change-Freeze) unter *Wartung*.
 - **Systemgruppen:** gleichartige Systeme unter *Gruppen* oder direkt beim Anlegen zusammenfassen. Patch-Klasse, Fenster,
   Umfang, Neustart, Freigabe und Ankündigung gelten dann für die ganze Gruppe, einzelne Systeme können abweichen.

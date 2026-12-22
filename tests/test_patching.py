@@ -38,8 +38,8 @@ def test_blockers(db):
     s.approval_required, s.patch_class = False, "kritisch"
     assert "Kritische" in service.auto_blocker(s)
     assert service.manual_blocker(s) is None
-    s.patch_hooks = "vmware_suspend"
-    assert "VMware" in service.manual_blocker(s)
+    s.patch_hooks = "firewall_open,vmware_suspend"
+    assert service.manual_blocker(s) is None
     s.patch_hooks = "nextcloud_app"
     assert service.manual_blocker(s) is None
     s.snapshot_before = True
@@ -264,3 +264,64 @@ def test_web_patch_requires_owner(client, db):
                     follow_redirects=False)
     assert r.status_code in (303, 403)
     assert db.query(PatchRun).count() == 0
+
+
+def test_vm_password_sealed_and_bound_to_system(db):
+    from app.crypto import CryptoError
+    from app.patching.secrets import seal_vm_password, unseal_vm_password
+    blob = seal_vm_password(7, "geheim-123")
+    assert "geheim-123" not in blob
+    assert unseal_vm_password(7, blob) == "geheim-123"
+    assert unseal_vm_password(7, "") == ""
+    with pytest.raises(CryptoError):
+        unseal_vm_password(8, blob)  # an das System gebunden
+
+
+def test_execute_run_vmware_host(db):
+    from app.patching.secrets import seal_vm_password
+    s = _system(db, patch_hooks="firewall_open,vmware_suspend,nextcloud_app")
+    s.vm_password_sealed = seal_vm_password(s.id, "geheim-123")
+    db.commit()
+    seen = {}
+
+    def executor(addr, port, kh, extravars):
+        seen.update(extravars)
+        return ExecResult(ok=True, log="PLAY RECAP ok=20", stats={
+            "pp_changed": True, "pp_reboot_needed": True, "pp_rebooted": True, "pp_new_failed_units": [],
+            "pp_vms_suspended": ["/home/a/win11/win11.vmx", "/home/b/deb/deb.vmx"],
+            "pp_vm_modules_rebuilt": True, "pp_fw_closed": True})
+
+    run = service.execute_run(db, service.queue_manual(db, s, "anna", "Test"), executor=executor,
+                              host_key_fn=lambda a, p, f: "x\n", scan_fn=lambda: None, mail_fn=lambda *a: None)
+    assert seen["pp_hooks"] == ["firewall_open", "vmware_suspend"]
+    assert seen["pp_vm_password"] == "geheim-123"
+    assert seen["pp_fw_failsafe_seconds"] > settings.patch_timeout_seconds
+    assert run.status == "ok"
+    assert "2 VM(s) suspendiert" in run.summary and "nicht automatisch fortgesetzt" in run.summary
+    assert "Kernelmodule neu gebaut" in run.summary and "Firewall-Regeln des Portals wieder entfernt" in run.summary
+    texts = run.log + run.summary + " ".join(str(e.details) for e in db.query(AuditEvent))
+    assert "geheim-123" not in texts
+
+
+def test_execute_run_vmware_failure_and_open_firewall(db):
+    s = _system(db, patch_hooks="vmware_suspend")
+
+    def failing(addr, port, kh, extravars):
+        assert extravars["pp_vm_password"] == ""
+        return ExecResult(ok=False, log="fatal", error="Abbruch, wenn VMs weiterlaufen: 1 VM(s) laufen noch",
+                          stats={"pp_vms_suspended": [], "pp_fw_closed": False})
+
+    run = service.execute_run(db, service.queue_manual(db, s, "anna", "Test"), executor=failing,
+                              host_key_fn=lambda a, p, f: "x\n", scan_fn=lambda: None, mail_fn=lambda *a: None)
+    assert run.status == "fehler"
+    assert "VM(s) laufen noch" in run.summary and "ACHTUNG: Firewall" in run.summary
+    assert "Kein VM-Passwort hinterlegt" in run.log
+
+    def ok_but_fw_open(addr, port, kh, extravars):
+        return ExecResult(ok=True, log="", stats={"pp_changed": False, "pp_fw_closed": False})
+
+    s.patch_hooks = "firewall_open"
+    db.commit()
+    run = service.execute_run(db, service.queue_manual(db, s, "anna", "Test 2"), executor=ok_but_fw_open,
+                              host_key_fn=lambda a, p, f: "x\n", scan_fn=lambda: None, mail_fn=lambda *a: None)
+    assert run.status == "warnung" and "ACHTUNG: Firewall" in run.summary

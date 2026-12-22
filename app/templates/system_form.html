@@ -54,7 +54,14 @@
     {% for k, v in PATCH_HOOKS.items() %}
       <label class="check"><input type="checkbox" name="patch_hooks" value="{{ k }}" {{ 'checked' if k in hooks }}> {{ v }}</label>
     {% endfor %}
-    <p class="muted small">Automatisch gepatcht werden Systeme mit „unkritisch“, aktivem Wartungsfenster und ohne Freigabepflicht. Der Zusatzschritt „VMware-VMs suspendieren“ ist noch nicht automatisiert: Solche Systeme werden nicht über das Portal gepatcht. Bei „Nextcloud“ wird bisher nur das Betriebssystem gepatcht.</p>
+    <div class="grid2">
+      <label>Passwort verschlüsselter VMs (z. B. Win11), für alle VMs dieses Hosts gleich
+        <input name="vm_password" type="password" autocomplete="new-password" maxlength="256"
+               placeholder="{{ 'hinterlegt – leer lassen, um es zu behalten' if s.vm_password_sealed else 'nicht hinterlegt' }}">
+      </label>
+      {% if s.vm_password_sealed %}<label class="check"><input type="checkbox" name="vm_password_clear"> Hinterlegtes VM-Passwort löschen</label>{% else %}<span></span>{% endif %}
+    </div>
+    <p class="muted small">Automatisch gepatcht werden Systeme mit „unkritisch“, aktivem Wartungsfenster und ohne Freigabepflicht. „Firewall öffnen“ setzt eine eigene, markierte Regel nur für die Dauer des Laufs und entfernt sie danach, auch bei Fehlern. „VMware-VMs suspendieren“ sperrt neue RDP-Anmeldungen während des Laufs, suspendiert alle VMs (verschlüsselte mit dem hinterlegten Passwort, verschlüsselt gespeichert), bricht ab, wenn eine VM weiterläuft, und baut nach dem Neustart die Kernelmodule neu. Die VMs werden nicht automatisch fortgesetzt. Bei „Nextcloud“ wird bisher nur das Betriebssystem gepatcht.</p>
   </fieldset>
   <label>Verantwortlich / Kontakt <input name="owner_contact" maxlength="255" value="{{ s.owner_contact or '' }}"></label>
   <label>Notizen <textarea name="notes" rows="3">{{ s.notes or '' }}</textarea></label>

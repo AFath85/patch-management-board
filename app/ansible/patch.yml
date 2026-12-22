@@ -4,6 +4,13 @@
 #   pp_reboot_policy: auto | ankuendigen | nie
 #   pp_security_packages: Liste (nur Debian/Ubuntu bei pp_scope=sicherheit)
 #   pp_min_free_mb: Mindestens freier Platz in / und /var
+#   pp_hooks: Zusatzschritte, z. B. ["firewall_open", "vmware_suspend"]
+#   pp_vm_password: Passwort verschlüsselter VMware-VMs (nur zur Laufzeit, nie protokolliert)
+#   pp_fw_failsafe_seconds: Nach dieser Zeit schließt der Host die geöffnete Firewall selbst wieder
+#
+# Firewall: Das Portal fügt nur eine eigene, markierte Regel (Kommentar "patchportal") vorn in OUTPUT ein und
+# entfernt sie am Ende wieder, auch bei Fehlern. Sie wird nie dauerhaft gespeichert, ein Neustart lädt also
+# den gespeicherten, gesperrten Regelsatz. Zusätzlich räumt ein systemd-Timer die Regel nach Ablauf selbst ab.
 - name: Patchlauf
   hosts: ziel
   gather_facts: false
@@ -13,6 +20,11 @@
     pp_reboot_policy: ankuendigen
     pp_security_packages: []
     pp_min_free_mb: 500
+    pp_hooks: []
+    pp_vm_password: ""
+    pp_fw_failsafe_seconds: 7200
+    pp_fw_rule: "-m comment --comment patchportal -j ACCEPT"
+    pp_rdp_rule: "-p tcp --dport 3389 -m conntrack --ctstate NEW -m comment --comment patchportal-rdp -j REJECT"
   tasks:
     - name: Paketverwaltung erkennen
       ansible.builtin.setup:
@@ -22,104 +34,216 @@
       ansible.builtin.set_fact:
         pp_pm: "{{ ansible_facts['pkg_mgr'] }}"
 
-    - name: Freien Speicherplatz prüfen
-      ansible.builtin.shell: "df -Pm / /var | awk 'NR>1 {print $4}' | sort -n | head -1"
-      register: pp_free
-      changed_when: false
+    - name: Patchlauf mit Aufräumen
+      block:
+        - name: Freien Speicherplatz prüfen
+          ansible.builtin.shell: "df -Pm / /var | awk 'NR>1 {print $4}' | sort -n | head -1"
+          register: pp_free
+          changed_when: false
 
-    - name: Abbruch bei zu wenig Platz
-      ansible.builtin.assert:
-        that: (pp_free.stdout | int) >= (pp_min_free_mb | int)
-        fail_msg: "Zu wenig freier Speicher ({{ pp_free.stdout }} MB, benötigt {{ pp_min_free_mb }} MB). Nichts geändert."
+        - name: Abbruch bei zu wenig Platz
+          ansible.builtin.assert:
+            that: (pp_free.stdout | int) >= (pp_min_free_mb | int)
+            fail_msg: "Zu wenig freier Speicher ({{ pp_free.stdout }} MB, benötigt {{ pp_min_free_mb }} MB). Nichts geändert."
 
-    - name: Fehlgeschlagene Dienste vorher
-      ansible.builtin.shell: "systemctl list-units --state=failed --no-legend --plain | awk '{print $1}'"
-      register: pp_failed_before
-      changed_when: false
-      failed_when: false
+        - name: Fehlgeschlagene Dienste vorher
+          ansible.builtin.shell: "systemctl list-units --state=failed --no-legend --plain | awk '{print $1}'"
+          register: pp_failed_before
+          changed_when: false
+          failed_when: false
 
-    # ---------- Debian / Ubuntu ----------
-    - name: Paketlisten aktualisieren (apt)
-      ansible.builtin.apt:
-        update_cache: true
-        lock_timeout: 600
-      when: pp_pm == "apt"
+        # ---------- Zusatzschritte vor dem Patchen ----------
+        - name: Werkzeuge für Zusatzschritte prüfen
+          ansible.builtin.shell: |
+            missing=""
+            {% if 'firewall_open' in pp_hooks or 'vmware_suspend' in pp_hooks %}command -v iptables >/dev/null || missing="$missing iptables"{% endif %}
 
-    - name: Alle Updates einspielen (apt)
-      ansible.builtin.apt:
-        upgrade: dist
-        lock_timeout: 600
-        dpkg_options: "force-confdef,force-confold"
-      environment:
-        DEBIAN_FRONTEND: noninteractive
-        NEEDRESTART_MODE: a
-      register: pp_apt_all
-      when: pp_pm == "apt" and pp_scope == "alle"
+            {% if 'vmware_suspend' in pp_hooks %}command -v vmrun >/dev/null || missing="$missing vmrun"
+            command -v vmware-modconfig >/dev/null || missing="$missing vmware-modconfig"{% endif %}
 
-    - name: Sicherheitsupdates einspielen (apt)
-      ansible.builtin.apt:
-        name: "{{ pp_security_packages }}"
-        state: latest
-        only_upgrade: true
-        lock_timeout: 600
-        dpkg_options: "force-confdef,force-confold"
-      environment:
-        DEBIAN_FRONTEND: noninteractive
-        NEEDRESTART_MODE: a
-      register: pp_apt_sec
-      when: pp_pm == "apt" and pp_scope == "sicherheit" and (pp_security_packages | length) > 0
+            echo "$missing"
+          register: pp_tools
+          changed_when: false
+          when: pp_hooks | length > 0
 
-    - name: Neustart nötig? (apt)
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
-      register: pp_rr_apt
-      when: pp_pm == "apt"
+        - name: Abbruch bei fehlenden Werkzeugen
+          ansible.builtin.fail:
+            msg: "Auf dem System fehlt:{{ pp_tools.stdout }}. Nichts geändert."
+          when: pp_hooks | length > 0 and (pp_tools.stdout | trim) != ""
 
-    # ---------- RHEL-Familie ----------
-    - name: Updates einspielen (dnf)
-      ansible.builtin.dnf:
-        name: "*"
-        state: latest
-        update_only: true
-        security: "{{ pp_scope == 'sicherheit' }}"
-      register: pp_dnf
-      when: pp_pm in ["dnf", "dnf5", "yum"]
+        - name: Firewall öffnen (eigene Regel vorn in OUTPUT, nicht dauerhaft)
+          ansible.builtin.shell: |
+            iptables -C OUTPUT {{ pp_fw_rule }} 2>/dev/null || iptables -I OUTPUT 1 {{ pp_fw_rule }}
+            systemctl stop patchportal-fw-close.timer patchportal-fw-close.service 2>/dev/null || true
+            systemctl reset-failed patchportal-fw-close.timer patchportal-fw-close.service 2>/dev/null || true
+            systemd-run --quiet --unit=patchportal-fw-close --on-active={{ pp_fw_failsafe_seconds }} \
+              /bin/sh -c 'while iptables -D OUTPUT {{ pp_fw_rule }} 2>/dev/null; do :; done; while iptables -D INPUT {{ pp_rdp_rule }} 2>/dev/null; do :; done'
+          register: pp_fw_opened
+          when: "'firewall_open' in pp_hooks"
 
-    - name: Neustart nötig? (dnf)
-      ansible.builtin.command: needs-restarting -r
-      register: pp_rr_dnf
-      changed_when: false
-      failed_when: false
-      when: pp_pm in ["dnf", "dnf5", "yum"]
+        - name: Neue RDP-Anmeldungen während des Laufs sperren
+          ansible.builtin.shell: iptables -C INPUT {{ pp_rdp_rule }} 2>/dev/null || iptables -I INPUT 1 {{ pp_rdp_rule }}
+          when: "'vmware_suspend' in pp_hooks"
 
-    # ---------- Neustart ----------
-    - name: Neustart-Bedarf festhalten
-      ansible.builtin.set_fact:
-        pp_reboot_needed: >-
-          {{ (pp_pm == 'apt' and (pp_rr_apt.stat.exists | default(false)))
-             or (pp_pm != 'apt' and (pp_rr_dnf.rc | default(0)) == 1) }}
+        - name: Laufende VMware-VMs suspendieren
+          ansible.builtin.shell: |
+            set -u
+            list_vms() { vmrun -T ws list | grep -E '\.vmx$' || true; }
+            rc=0
+            while IFS= read -r vmx; do
+              [ -n "$vmx" ] || continue
+              if grep -qiE '^[[:space:]]*encryption\.keySafe' "$vmx" 2>/dev/null; then
+                if [ -z "${PP_VM_PW:-}" ]; then echo "PASSWORT FEHLT (verschlüsselt): $vmx"; rc=3; continue; fi
+                out=$(timeout 600 vmrun -T ws -vp "$PP_VM_PW" suspend "$vmx" 2>&1); r=$?
+              else
+                out=$(timeout 600 vmrun -T ws suspend "$vmx" 2>&1); r=$?
+              fi
+              [ -n "${PP_VM_PW:-}" ] && out=${out//"$PP_VM_PW"/***}
+              if [ $r -eq 0 ]; then echo "SUSPENDIERT: $vmx"; else echo "FEHLER ($r): $vmx $out"; rc=2; fi
+            done < <(list_vms)
+            exit $rc
+          args:
+            executable: /bin/bash
+          environment:
+            PP_VM_PW: "{{ pp_vm_password }}"
+          register: pp_suspend
+          changed_when: "'SUSPENDIERT' in pp_suspend.stdout"
+          failed_when: false
+          no_log: true
+          when: "'vmware_suspend' in pp_hooks"
 
-    - name: Neustart
-      ansible.builtin.reboot:
-        reboot_timeout: 900
-        msg: "Neustart nach Updates durch Patchportal"
-      register: pp_reboot
-      when: pp_reboot_needed | bool and pp_reboot_policy == "auto"
+        - name: Ergebnis Suspend
+          ansible.builtin.debug:
+            msg: "{{ pp_suspend.stdout_lines | default([]) }}"
+          when: "'vmware_suspend' in pp_hooks"
 
-    # ---------- Nachkontrolle ----------
-    - name: Fehlgeschlagene Dienste nachher
-      ansible.builtin.shell: "systemctl list-units --state=failed --no-legend --plain | awk '{print $1}'"
-      register: pp_failed_after
-      changed_when: false
-      failed_when: false
+        - name: Prüfen, ob noch VMs laufen
+          ansible.builtin.shell: "vmrun -T ws list | grep -cE '\\.vmx$' || true"
+          register: pp_vms_left
+          changed_when: false
+          when: "'vmware_suspend' in pp_hooks"
 
-    - name: Ergebnis an das Portal melden
-      ansible.builtin.set_stats:
-        per_host: false
-        data:
-          pp_pkg_mgr: "{{ pp_pm }}"
-          pp_changed: "{{ (pp_apt_all is changed) or (pp_apt_sec is changed) or (pp_dnf is changed) }}"
-          pp_reboot_needed: "{{ pp_reboot_needed | bool }}"
-          pp_rebooted: "{{ pp_reboot is defined and (pp_reboot.rebooted | default(false)) }}"
-          pp_new_failed_units: "{{ pp_failed_after.stdout_lines | difference(pp_failed_before.stdout_lines) }}"
-          pp_free_mb: "{{ pp_free.stdout | int }}"
+        - name: Abbruch, wenn VMs weiterlaufen
+          ansible.builtin.fail:
+            msg: >-
+              {{ pp_vms_left.stdout }} VM(s) laufen noch, es wird nicht gepatcht.
+              {{ (pp_suspend.stdout_lines | default([])) | reject('match', '^SUSPENDIERT') | join('; ') }}
+          when: "'vmware_suspend' in pp_hooks and (pp_vms_left.stdout | int) > 0"
+
+        # ---------- Debian / Ubuntu ----------
+        - name: Paketlisten aktualisieren (apt)
+          ansible.builtin.apt:
+            update_cache: true
+            lock_timeout: 600
+          when: pp_pm == "apt"
+
+        - name: Alle Updates einspielen (apt)
+          ansible.builtin.apt:
+            upgrade: dist
+            lock_timeout: 600
+            dpkg_options: "force-confdef,force-confold"
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+            NEEDRESTART_MODE: a
+          register: pp_apt_all
+          when: pp_pm == "apt" and pp_scope == "alle"
+
+        - name: Sicherheitsupdates einspielen (apt)
+          ansible.builtin.apt:
+            name: "{{ pp_security_packages }}"
+            state: latest
+            only_upgrade: true
+            lock_timeout: 600
+            dpkg_options: "force-confdef,force-confold"
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+            NEEDRESTART_MODE: a
+          register: pp_apt_sec
+          when: pp_pm == "apt" and pp_scope == "sicherheit" and (pp_security_packages | length) > 0
+
+        - name: Neustart nötig? (apt)
+          ansible.builtin.stat:
+            path: /var/run/reboot-required
+          register: pp_rr_apt
+          when: pp_pm == "apt"
+
+        # ---------- RHEL-Familie ----------
+        - name: Updates einspielen (dnf)
+          ansible.builtin.dnf:
+            name: "*"
+            state: latest
+            update_only: true
+            security: "{{ pp_scope == 'sicherheit' }}"
+          register: pp_dnf
+          when: pp_pm in ["dnf", "dnf5", "yum"]
+
+        - name: Neustart nötig? (dnf)
+          ansible.builtin.command: needs-restarting -r
+          register: pp_rr_dnf
+          changed_when: false
+          failed_when: false
+          when: pp_pm in ["dnf", "dnf5", "yum"]
+
+        # ---------- Neustart ----------
+        - name: Neustart-Bedarf festhalten
+          ansible.builtin.set_fact:
+            pp_reboot_needed: >-
+              {{ (pp_pm == 'apt' and (pp_rr_apt.stat.exists | default(false)))
+                 or (pp_pm != 'apt' and (pp_rr_dnf.rc | default(0)) == 1) }}
+
+        - name: Neustart
+          ansible.builtin.reboot:
+            reboot_timeout: 900
+            msg: "Neustart nach Updates durch Patchportal"
+          register: pp_reboot
+          when: pp_reboot_needed | bool and pp_reboot_policy == "auto"
+
+        # ---------- VMware-Kernelmodule ----------
+        - name: VMware-Kernelmodule geladen?
+          ansible.builtin.shell: "lsmod | awk '{print $1}' | grep -cE '^(vmmon|vmnet)$' || true"
+          register: pp_vmmods
+          changed_when: false
+          when: "'vmware_suspend' in pp_hooks"
+
+        - name: VMware-Kernelmodule neu bauen
+          ansible.builtin.command: vmware-modconfig --console --install-all
+          register: pp_modconfig
+          when: "'vmware_suspend' in pp_hooks and ((pp_reboot.rebooted | default(false)) or (pp_vmmods.stdout | int) < 2)"
+
+        - name: VMware-Kernelmodule nach dem Bau prüfen
+          ansible.builtin.shell: "lsmod | awk '{print $1}' | grep -cE '^(vmmon|vmnet)$' || true"
+          register: pp_vmmods_after
+          changed_when: false
+          failed_when: (pp_vmmods_after.stdout | int) < 2
+          when: "'vmware_suspend' in pp_hooks and pp_modconfig is not skipped"
+
+        # ---------- Nachkontrolle ----------
+        - name: Fehlgeschlagene Dienste nachher
+          ansible.builtin.shell: "systemctl list-units --state=failed --no-legend --plain | awk '{print $1}'"
+          register: pp_failed_after
+          changed_when: false
+          failed_when: false
+
+      always:
+        - name: Firewall wieder schließen (eigene Regeln entfernen)
+          ansible.builtin.shell: |
+            while iptables -D OUTPUT {{ pp_fw_rule }} 2>/dev/null; do :; done
+            while iptables -D INPUT {{ pp_rdp_rule }} 2>/dev/null; do :; done
+            systemctl stop patchportal-fw-close.timer 2>/dev/null || true
+            ! iptables -C OUTPUT {{ pp_fw_rule }} 2>/dev/null
+          register: pp_fw_closed
+          when: "'firewall_open' in pp_hooks or 'vmware_suspend' in pp_hooks"
+
+        - name: Ergebnis an das Portal melden
+          ansible.builtin.set_stats:
+            per_host: false
+            data:
+              pp_pkg_mgr: "{{ pp_pm | default('') }}"
+              pp_changed: "{{ (pp_apt_all is defined and pp_apt_all is changed) or (pp_apt_sec is defined and pp_apt_sec is changed) or (pp_dnf is defined and pp_dnf is changed) }}"
+              pp_reboot_needed: "{{ pp_reboot_needed | default(false) | bool }}"
+              pp_rebooted: "{{ pp_reboot is defined and (pp_reboot.rebooted | default(false)) }}"
+              pp_new_failed_units: "{{ (pp_failed_after.stdout_lines | default([])) | difference(pp_failed_before.stdout_lines | default([])) }}"
+              pp_free_mb: "{{ pp_free.stdout | default(0) | int }}"
+              pp_vms_suspended: "{{ (pp_suspend.stdout_lines | default([])) | select('match', '^SUSPENDIERT: ') | map('regex_replace', '^SUSPENDIERT: ', '') | list }}"
+              pp_vm_modules_rebuilt: "{{ pp_modconfig is defined and pp_modconfig is not skipped and pp_modconfig is succeeded }}"
+              pp_fw_closed: "{{ pp_fw_closed is defined and pp_fw_closed is not skipped and pp_fw_closed is succeeded }}"

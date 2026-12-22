@@ -355,8 +355,45 @@ Updates anstehen. Pro Fenster gibt es höchstens einen Lauf. Sperrzeiten werden 
 dem täglichen Scan (`SCAN_CRON`, Standard 02:00) beginnen lassen, z. B. 03:00, damit der Lauf auf frischen Daten beruht.
 Ankündigungen gehen an die beim System eingetragenen Adressen, sobald der Vorlauf erreicht ist.
 
-**Noch nicht automatisiert:** Systeme mit dem Zusatzschritt *VMware-VMs suspendieren* werden nicht über das Portal
-gepatcht. Bei *Nextcloud* wird nur das Betriebssystem gepatcht, die Nextcloud-Anwendung weiter von Hand.
+**Noch nicht automatisiert:** Bei *Nextcloud* wird nur das Betriebssystem gepatcht, die Nextcloud-Anwendung weiter
+von Hand.
+
+**VMware-Workstation-Hosts (Zusatzschritte „Firewall öffnen“ und „VMware-VMs suspendieren“):** Der Lauf ersetzt die
+Skripte `firewall_allow.sh`, `vm_suspend_all.sh` und `firewall_block.sh` und läuft so ab:
+
+1. Prüfen, ob `iptables`, `vmrun` und `vmware-modconfig` vorhanden sind (sonst Abbruch, nichts geändert).
+2. Firewall öffnen: Das Portal setzt **eine eigene Regel** vorn in die OUTPUT-Kette
+   (`-m comment --comment patchportal -j ACCEPT`). Die vorhandenen Regeln bleiben unangetastet, es wird **nichts
+   dauerhaft gespeichert** (`netfilter-persistent save` wird nie aufgerufen). Zusätzlich startet ein systemd-Timer, der
+   die Regel nach `PATCH_TIMEOUT_SECONDS` + 10 Minuten von selbst entfernt, falls das Portal die Verbindung verliert.
+3. Neue RDP-Anmeldungen sperren (eigene REJECT-Regel für Port 3389, nur neue Verbindungen, ebenfalls nicht gespeichert).
+4. Alle laufenden VMs mit `vmrun -T ws suspend` suspendieren. Verschlüsselte VMs (Eintrag `encryption.keySafe` in der
+   `.vmx`, z. B. Win11 mit vTPM) bekommen das im System hinterlegte VM-Passwort (`-vp`). Läuft danach noch eine VM,
+   wird **nicht gepatcht**.
+5. Updates einspielen, bei Neustart-Regel *automatisch* neu starten.
+6. Nach dem Neustart (oder wenn `vmmon`/`vmnet` nicht geladen sind) `vmware-modconfig --console --install-all`
+   ausführen und prüfen, ob die Module geladen sind.
+7. **Immer**, auch bei Fehlern: die beiden Portal-Regeln wieder entfernen. Nach einem Neustart sind sie ohnehin weg,
+   weil der gespeicherte (gesperrte) Regelsatz geladen wird.
+
+Die VMs werden nicht automatisch fortgesetzt. Die Zusammenfassung des Laufs (und die Ergebnis-Mail) nennt die
+suspendierten VMs, damit die Nutzer Bescheid wissen.
+
+Voraussetzungen auf dem Host:
+
+- Patch-Konto `patchadm` wie oben, SSH von der Portal-IP muss durch die INPUT-Regeln erlaubt sein.
+- Der **gespeicherte** Regelsatz ist der gesperrte Zustand (`firewall_block.sh` einmal ausführen). Doppelte Regeln
+  aus früheren Läufen des Skripts lassen sich einmalig so entfernen:
+  `iptables-save | awk '!/^-A/ || !seen[$0]++' | iptables-restore && netfilter-persistent save`
+- Kernel-Header-Metapaket installiert (Debian `linux-headers-amd64`, Ubuntu `linux-headers-generic`), damit die
+  Header zum neuen Kernel mitkommen. Bei aktivem Secure Boot müssen die VMware-Module signiert sein
+  (`mokutil --sb-state`), sonst schlägt Schritt 6 fehl.
+- Neustart-Regel *automatisch* wählen, sonst wird der neue Kernel erst beim nächsten Neustart von Hand aktiv
+  (dann danach `vmware-modconfig --console --install-all` selbst ausführen).
+- VM-Passwort im System unter *Bearbeiten* eintragen. Es wird mit dem `CREDENTIAL_MASTER_KEY` verschlüsselt
+  gespeichert, nie angezeigt und nie protokolliert. Hinweis: `vmrun` nimmt das Passwort nur als Argument an, es steht
+  also für die Dauer des Suspend-Befehls in der Prozessliste des Hosts. Wer das vor anderen RDP-Nutzern verbergen will,
+  hängt `/proc` mit `hidepid=2` ein.
 
 **Proxmox-Snapshots (optional):** Auf dem Proxmox-Host einen eigenen Benutzer mit API-Token und minimalen Rechten anlegen:
 

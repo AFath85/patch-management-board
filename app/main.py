@@ -389,6 +389,24 @@ def _system_from_form(s: System, form, db: Session) -> dict:
     return changes
 
 
+def _apply_vm_password(s: System, form, changes: dict) -> None:
+    """VM-Passwort versiegelt speichern. Leeres Feld = unverändert. Der Wert erscheint nie im Audit-Log."""
+    from .patching.secrets import seal_vm_password
+    pw = form.get("vm_password") or ""
+    had = bool(s.vm_password_sealed)
+    if form.get("vm_password_clear") == "on" and s.vm_password_sealed:
+        s.vm_password_sealed = ""
+        changes["vm_passwort"] = {"alt": "hinterlegt", "neu": "entfernt"}
+    elif pw:
+        if len(pw) > 256:
+            raise HTTPException(400, "VM-Passwort ist zu lang.")
+        try:
+            s.vm_password_sealed = seal_vm_password(s.id, pw)
+        except CryptoError:
+            raise HTTPException(500, "VM-Passwort konnte nicht verschlüsselt werden (CREDENTIAL_MASTER_KEY prüfen).")
+        changes["vm_passwort"] = {"alt": "hinterlegt" if had else "leer", "neu": "neu gesetzt"}
+
+
 def _windows(db: Session) -> list[MaintenanceWindow]:
     return list(db.execute(select(MaintenanceWindow).order_by(MaintenanceWindow.name)).scalars())
 
@@ -403,7 +421,7 @@ def system_new(request: Request, user: CurrentUser = Depends(require_owner), db:
     return render(request, "system_form.html", user, s=System(
         ssh_enabled=True, ssh_port=22, rdp_port=3389, scan_enabled=True, os_family="linux", protection_need="normal",
         patch_class="manuell", patch_scope="sicherheit", reboot_policy="ankuendigen", approval_required=True,
-        snapshot_before=False, patch_hooks="", notify_emails="", notify_lead_hours=24,
+        snapshot_before=False, patch_hooks="", vm_password_sealed="", notify_emails="", notify_lead_hours=24,
         group_id=group, group_policy=True), is_new=True, windows=_windows(db), groups=_groups(db))
 
 
@@ -419,6 +437,7 @@ async def system_create(request: Request, user: CurrentUser = Depends(require_ow
     except IntegrityError:
         db.rollback()
         raise HTTPException(400, "Ein System mit diesem Namen existiert bereits.")
+    _apply_vm_password(s, form, changes)
     audit.log_event(db, "system.create", system=s, details={k: v["neu"] for k, v in changes.items()},
                     **actor_kwargs(user, request))
     flash(request, f"System {s.name} angelegt.")
@@ -498,6 +517,7 @@ async def system_update(system_id: int, request: Request, user: CurrentUser = De
     except IntegrityError:
         db.rollback()
         raise HTTPException(400, "Ein System mit diesem Namen existiert bereits.")
+    _apply_vm_password(s, form, changes)
     if changes:
         audit.log_event(db, "system.update", system=s, details=changes, **actor_kwargs(user, request))
     else:
