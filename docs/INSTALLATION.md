@@ -1,7 +1,7 @@
 # Installationsanleitung Patchportal
 
 Diese Anleitung führt vom leeren Proxmox-Host bis zum ersten Scan. Rechne mit ein bis zwei Stunden.
-Platzhalter wie `patchportal.firma.local` oder `192.168.6.78` (IP der Portal-VM) durch eigene Werte ersetzen.
+Platzhalter wie `patchportal.firma.local` durch eigene Werte ersetzen. Die IP der Portal-VM (`192.168.6.78`) ist bereits eingetragen.
 
 **Inhalt**
 
