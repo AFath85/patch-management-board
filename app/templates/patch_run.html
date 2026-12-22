@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Patchlauf {{ run.id }}{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Patchlauf {{ run.id }}: <a href="/systems/{{ run.system_id }}">{{ run.system.name }}</a></h1>
+  {% if run.status == 'wartend' and user.is_owner %}
+  <form method="post" action="/patch-runs/{{ run.id }}/cancel" class="inline">{{ csrf_field(csrf) }}<button class="btn danger">Abbrechen</button></form>
+  {% endif %}
+</div>
+{% if run.status in ('wartend', 'laeuft') %}<meta http-equiv="refresh" content="10"><p class="muted small">Diese Seite aktualisiert sich alle 10 Sekunden.</p>{% endif %}
+<section class="card">
+  <h2>Ergebnis</h2>
+  <dl class="kv">
+    <dt>Status</dt><dd><span class="run-{{ run.status }}">{{ PATCH_RUN_STATES[run.status] }}</span></dd>
+    <dt>Zusammenfassung</dt><dd>{{ run.summary or '–' }}</dd>
+    <dt>Auslöser</dt><dd>{{ run.trigger }}{% if run.requested_by %} · {{ run.requested_by }}{% endif %}</dd>
+    {% if run.reason %}<dt>Begründung</dt><dd>{{ run.reason }}</dd>{% endif %}
+    {% if run.window_start %}<dt>Wartungsfenster</dt><dd>ab {{ run.window_start|dt }}</dd>{% endif %}
+    <dt>Umfang</dt><dd>{{ PATCH_SCOPES.get(run.scope, run.scope) }} · {{ REBOOT_POLICIES.get(run.reboot_policy, run.reboot_policy) }}</dd>
+    <dt>Zeit</dt><dd>eingeplant {{ run.created_at|dt }} · gestartet {{ run.started_at|dt }} · beendet {{ run.finished_at|dt }}</dd>
+    <dt>Snapshot</dt><dd>{% if run.snapshot_name %}{{ run.snapshot_name }} (VM {{ run.snapshot_vmid }}, Knoten {{ run.snapshot_node }}){% if run.snapshot_deleted_at %} · gelöscht {{ run.snapshot_deleted_at|dt }}{% endif %}{% else %}–{% endif %}</dd>
+    <dt>Neustart</dt><dd>{{ 'durchgeführt' if run.rebooted else ('ausstehend' if run.reboot_pending else 'nicht nötig') }}</dd>
+    <dt>Prüfsumme Protokoll</dt><dd class="mono small breakall">{{ run.log_sha256 or '–' }}</dd>
+  </dl>
+</section>
+<section class="card">
+  <h2>Paketänderungen ({{ changes|length }})</h2>
+  {% if changes %}
+  <table class="tbl small">
+    <thead><tr><th>Aktion</th><th>Paket</th><th>alt</th><th>neu</th><th>Behobene CVEs</th></tr></thead>
+    <tbody>{% for e in changes %}<tr><td>{{ HIST_ACTIONS.get(e.action, e.action) }}</td><td class="mono">{{ e.package }}</td><td class="mono">{{ e.old_version }}</td><td class="mono">{{ e.new_version }}</td><td>{% for c in cves[e.id] %}<a href="/cves/{{ c }}">{{ c }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="muted">Keine (oder noch nicht per Nachscan erfasst).</p>{% endif %}
+</section>
+<section class="card">
+  <h2>Protokoll</h2>
+  <pre class="log">{{ run.log or '–' }}</pre>
+</section>
+{% endblock %}

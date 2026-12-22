@@ -124,3 +124,28 @@ def build_kev_alert(rows) -> tuple[str, str]:
 
 def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _local(dt: datetime) -> str:
+    from zoneinfo import ZoneInfo
+    return _aware(dt).astimezone(ZoneInfo(settings.timezone)).strftime("%d.%m.%Y %H:%M")
+
+
+def build_patch_announcement(system, start: datetime, end: datetime, updates) -> tuple[str, str]:
+    subject = f"Wartung angekündigt: {system.name} am {_local(start)}"
+    html = _env.get_template("patch_announce.html").render(
+        s=system, start=_local(start), end=_local(end), updates=updates, base_url=settings.public_base_url)
+    return subject, html
+
+
+def build_patch_result(db: Session, run) -> tuple[str, str]:
+    from .models import PATCH_RUN_STATES, PatchHistoryEntry
+    label = {"ok": "OK", "warnung": "WARNUNG", "fehler": "FEHLER", "abgebrochen": "ABGEBROCHEN"}.get(run.status, run.status)
+    subject = f"[{label}] Patchlauf {run.id} auf {run.system.name}"
+    changes = list(db.execute(select(PatchHistoryEntry).where(PatchHistoryEntry.patch_run_id == run.id)
+                              .order_by(PatchHistoryEntry.package)).scalars())
+    html = _env.get_template("patch_result.html").render(
+        run=run, s=run.system, state=PATCH_RUN_STATES.get(run.status, run.status), changes=changes[:200],
+        more=max(0, len(changes) - 200), started=_local(run.started_at) if run.started_at else "–",
+        finished=_local(run.finished_at) if run.finished_at else "–", base_url=settings.public_base_url)
+    return subject, html

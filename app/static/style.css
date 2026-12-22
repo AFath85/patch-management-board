@@ -121,3 +121,10 @@ ul.plain { list-style: none; padding: 0; margin: 0; font-size: 12px; }
 label.check.inline { display: inline-flex; margin-right: 10px; }
 details > summary { cursor: pointer; padding: 4px 0; }
 .form.row label { display: flex; gap: 4px; align-items: center; margin: 0; }
+.run-ok { color: var(--ok); font-weight: 600; }
+.run-warnung { color: #b54708; font-weight: 600; }
+.run-fehler, .run-abgebrochen { color: var(--err); font-weight: 600; }
+.run-laeuft, .run-wartend { color: var(--accent); font-weight: 600; }
+pre.log { max-width: none; max-height: 600px; overflow: auto; }
+details > summary.btn { display: inline-block; list-style: none; }
+.breakall { word-break: break-all; }

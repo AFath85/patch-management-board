@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"></head>
+<body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1b1b1b">
+<h2 style="margin:0 0 8px">Geplante Wartung: {{ s.name }}</h2>
+<p>Im Wartungsfenster <strong>{{ start }} bis {{ end }}</strong> werden auf <strong>{{ s.name }}</strong> automatisch Updates eingespielt.
+{% if s.reboot_policy == 'auto' %}Falls nötig, wird das System dabei neu gestartet. Bitte offene Arbeit vorher sichern.{% else %}Ein Neustart erfolgt dabei nicht automatisch.{% endif %}</p>
+<p>Anstehende Updates: {{ updates|length }}{% if updates %} (z. B. {{ updates[:5]|map(attribute='package')|join(', ') }}){% endif %}</p>
+<p style="color:#666;font-size:12px;margin-top:16px">Automatische Nachricht des Patchportals. Bei Rückfragen an die IT wenden.</p>
+</body></html>

@@ -19,6 +19,7 @@ from .config import settings
 from .db import SessionLocal
 from .mailer import build_daily_report, build_kev_alert, send_mail
 from .models import Finding, Job, System, Vulnerability
+from .patching import service as patching
 from .scanner.enrich import apply_kev, fetch_kev, http_client
 from .scanner.runner import reprioritize, run_scan
 
@@ -108,6 +109,40 @@ def process_jobs() -> None:
         db.close()
 
 
+def process_patch_runs() -> None:
+    """Führt wartende Patchläufe nacheinander aus (immer nur einer gleichzeitig)."""
+    db = SessionLocal()
+    try:
+        run = patching.next_waiting(db)
+        if run:
+            patching.execute_run(db, run)
+    except Exception:  # noqa: BLE001
+        log.exception("Patchlauf-Verarbeitung fehlgeschlagen")
+    finally:
+        db.close()
+
+
+def patch_planning() -> str:
+    db = SessionLocal()
+    try:
+        created = patching.schedule_auto(db)
+        announced = patching.announce(db)
+        return f"Patchplanung: {len(created)} Läufe eingeplant, {announced} Ankündigungen"
+    finally:
+        db.close()
+
+
+def snapshot_cleanup() -> str:
+    from .patching import proxmox
+    if not proxmox.configured():
+        return "Snapshot-Aufräumen übersprungen (Proxmox nicht konfiguriert)"
+    db = SessionLocal()
+    try:
+        return f"Snapshots gelöscht: {', '.join(patching.cleanup_snapshots(db)) or 'keine'}"
+    finally:
+        db.close()
+
+
 def _safe(fn):
     def wrapper():
         try:
@@ -141,6 +176,17 @@ def main(argv: list[str]) -> None:
     sched.add_job(_safe(kev_check), CronTrigger.from_crontab(settings.kev_check_cron, timezone=settings.timezone),
                   id="kev_check", max_instances=1, coalesce=True)
     sched.add_job(process_jobs, "interval", seconds=5, id="jobs", max_instances=1, coalesce=True)
+    db = SessionLocal()
+    try:
+        n = patching.recover_stale(db)
+        if n:
+            log.warning("%s unterbrochene Patchläufe als abgebrochen markiert", n)
+    finally:
+        db.close()
+    sched.add_job(process_patch_runs, "interval", seconds=10, id="patch_runs", max_instances=1, coalesce=True)
+    sched.add_job(_safe(patch_planning), "interval", minutes=5, id="patch_planning", max_instances=1, coalesce=True)
+    sched.add_job(_safe(snapshot_cleanup), CronTrigger.from_crontab("30 6 * * *", timezone=settings.timezone),
+                  id="snapshot_cleanup", max_instances=1, coalesce=True)
     log.info("Worker gestartet. Scan: '%s', KEV-Prüfung: '%s' (%s)", settings.scan_cron, settings.kev_check_cron,
              settings.timezone)
     sched.start()

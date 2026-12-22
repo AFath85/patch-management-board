@@ -31,6 +31,9 @@ from .maintenance import describe as describe_window, next_window, parse_hhmm
 from .models import (OS_FAMILIES, PATCH_CLASSES, PATCH_HOOKS, PATCH_SCOPES, PRIORITIES, PROTECTION_NEEDS,
                      REBOOT_POLICIES, WEEKDAYS, AuditEvent, ChangeFreeze, Credential, DailyStat, Finding, Job,
                      MaintenanceWindow, PatchHistoryEntry, PendingUpdate, ScanRun, System, User, Vulnerability)
+from .models import PATCH_RUN_STATES, PatchRun
+from .patching import service as patching
+from .patching.executor import PatchError
 from .scanner.history import fixed_cves
 from .priority import rank
 
@@ -67,6 +70,7 @@ templates.env.filters["num"] = lambda x, n=1: "–" if x is None else f"{x:.{n}f
 templates.env.filters["pct"] = lambda x: "–" if x is None else f"{x * 100:.1f} %".replace(".", ",")
 templates.env.filters["fromjson"] = lambda s: json.loads(s or "{}")
 templates.env.filters["window_text"] = lambda w: describe_window(w) if w else "–"
+templates.env.globals.update(PATCH_RUN_STATES=PATCH_RUN_STATES)
 templates.env.globals.update(PATCH_CLASSES=PATCH_CLASSES, PATCH_SCOPES=PATCH_SCOPES, REBOOT_POLICIES=REBOOT_POLICIES,
                              PATCH_HOOKS=PATCH_HOOKS, WEEKDAYS=WEEKDAYS)
 templates.env.globals.update(PRIORITIES=PRIORITIES, PROTECTION_NEEDS=PROTECTION_NEEDS, OS_FAMILIES=OS_FAMILIES,
@@ -437,7 +441,11 @@ def system_detail(system_id: int, request: Request, user: CurrentUser = Depends(
     hist_total = db.execute(select(func.count()).select_from(PatchHistoryEntry)
                             .where(PatchHistoryEntry.system_id == s.id)).scalar_one()
     third_party = [u for u in updates if u.third_party]
-    return render(request, "system_detail.html", user, s=s, findings=findings, updates=updates, third_party=third_party,
+    runs = list(db.execute(select(PatchRun).where(PatchRun.system_id == s.id).order_by(PatchRun.id.desc())
+                           .limit(10)).scalars())
+    return render(request, "system_detail.html", user, s=s, runs=runs, patch_blocker=patching.manual_blocker(s),
+                  auto_blocker=patching.auto_blocker(s),
+                  relevant=len(patching.relevant_updates(db, s, s.patch_scope)), findings=findings, updates=updates, third_party=third_party,
                   creds={c.protocol: c for c in creds}, events=events, jobs=jobs, show=show, next_window=nxt,
                   history=_group_history(history), hist_cves=hist_cves, hist_total=hist_total)
 
@@ -909,3 +917,55 @@ def history_csv(request: Request, user: CurrentUser = Depends(require_reader), d
                 von: str = "", bis: str = ""):
     data = _history_csv(db, None, _parse_day(von), _parse_day(bis, end=True))
     return _csv_response(data, f"patch-historie-alle-{datetime.now(TZ).strftime('%Y%m%d')}.csv")
+
+
+# ---------------- Patchläufe ----------------
+
+@app.post("/systems/{system_id}/patch")
+def system_patch(system_id: int, request: Request, reason: str = Form(""), confirm: str = Form(""),
+                 user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    if confirm != "on":
+        raise HTTPException(400, "Bitte bestätigen, dass das System jetzt gepatcht werden darf.")
+    try:
+        run = patching.queue_manual(db, s, user.upn or user.name, reason, actor_kwargs(user, request))
+    except PatchError as exc:
+        raise HTTPException(400, str(exc))
+    flash(request, f"Patchlauf {run.id} eingeplant. Er startet in wenigen Sekunden.")
+    return redirect(f"/patch-runs/{run.id}")
+
+
+@app.get("/patch-runs")
+def patch_runs(request: Request, user: CurrentUser = Depends(require_reader), db: Session = Depends(get_db)):
+    runs = list(db.execute(select(PatchRun).order_by(PatchRun.id.desc()).limit(200)).scalars())
+    return render(request, "patch_runs.html", user, runs=runs)
+
+
+@app.get("/patch-runs/{run_id}")
+def patch_run_detail(run_id: int, request: Request, user: CurrentUser = Depends(require_reader),
+                     db: Session = Depends(get_db)):
+    run = db.get(PatchRun, run_id)
+    if not run:
+        raise HTTPException(404, "Patchlauf nicht gefunden.")
+    changes = list(db.execute(select(PatchHistoryEntry).where(PatchHistoryEntry.patch_run_id == run.id)
+                              .order_by(PatchHistoryEntry.package)).scalars())
+    resolved = list(db.execute(select(Finding).where(Finding.system_id == run.system_id,
+                                                     Finding.resolved_at.is_not(None))).scalars())
+    return render(request, "patch_run.html", user, run=run, changes=changes,
+                  cves={e.id: fixed_cves(e, resolved) for e in changes})
+
+
+@app.post("/patch-runs/{run_id}/cancel")
+def patch_run_cancel(run_id: int, request: Request, user: CurrentUser = Depends(require_owner),
+                     db: Session = Depends(get_db), _=Depends(verify_csrf)):
+    run = db.get(PatchRun, run_id)
+    if not run:
+        raise HTTPException(404, "Patchlauf nicht gefunden.")
+    if run.status != "wartend":
+        raise HTTPException(400, "Nur wartende Läufe können abgebrochen werden.")
+    run.status, run.finished_at = "abgebrochen", datetime.now(timezone.utc)
+    run.summary = f"Vor dem Start abgebrochen von {user.upn or user.name}."
+    db.flush()
+    audit.log_event(db, "patch.cancel", system=run.system, details={"lauf": run.id}, **actor_kwargs(user, request))
+    flash(request, f"Patchlauf {run.id} abgebrochen.")
+    return redirect(f"/patch-runs/{run.id}")

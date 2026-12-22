@@ -35,6 +35,13 @@ ACTION_LABELS = {
     "maintenance.delete": "Wartungsfenster gelöscht",
     "freeze.create": "Sperrzeit angelegt",
     "freeze.delete": "Sperrzeit gelöscht",
+    "patch.queue": "Patchlauf eingeplant",
+    "patch.start": "Patchlauf gestartet",
+    "patch.finish": "Patchlauf beendet",
+    "patch.cancel": "Patchlauf abgebrochen",
+    "patch.announce": "Wartung angekündigt",
+    "snapshot.create": "Snapshot angelegt",
+    "snapshot.delete": "Snapshot gelöscht",
 }
 
 _ADVISORY_LOCK_ID = 727211  # beliebig, nur für Serialisierung der Hash-Kette

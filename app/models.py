@@ -109,6 +109,8 @@ class System(Base):
     notify_lead_hours: Mapped[int] = mapped_column(Integer, default=24, server_default="24")
     # Paketstand des letzten Scans als JSON {paket: version}; Basis für den Vergleich bei rpm-Systemen
     installed_snapshot: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Start des Wartungsfensters, für das zuletzt eine Ankündigung verschickt wurde
+    announced_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     maintenance_window = relationship("MaintenanceWindow", back_populates="systems")
     findings = relationship("Finding", back_populates="system", cascade="all, delete-orphan")
@@ -168,7 +170,49 @@ class PatchHistoryEntry(Base):
     requested_by: Mapped[str] = mapped_column(String(255), default="")
     command: Mapped[str] = mapped_column(Text, default="")
     via_portal: Mapped[bool] = mapped_column(Boolean, default=False)
+    patch_run_id: Mapped[int | None] = mapped_column(ForeignKey("patch_runs.id", ondelete="SET NULL"), nullable=True)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    system = relationship("System")
+
+
+PATCH_RUN_STATES = {
+    "wartend": "wartet auf Ausführung",
+    "laeuft": "läuft",
+    "ok": "erfolgreich",
+    "warnung": "erfolgreich mit Warnungen",
+    "fehler": "fehlgeschlagen",
+    "abgebrochen": "abgebrochen",
+}
+
+
+class PatchRun(Base):
+    """Ein Patchlauf auf einem System (automatisch im Wartungsfenster oder manuell ausgelöst)."""
+    __tablename__ = "patch_runs"
+    __table_args__ = (Index("ix_patch_runs_status", "status"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), index=True)
+    trigger: Mapped[str] = mapped_column(String(20))  # automatisch | manuell
+    requested_by: Mapped[str] = mapped_column(String(255), default="")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    scope: Mapped[str] = mapped_column(String(20), default="sicherheit")
+    reboot_policy: Mapped[str] = mapped_column(String(20), default="ankuendigen")
+    status: Mapped[str] = mapped_column(String(20), default="wartend")
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    not_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # spätester Start
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    snapshot_name: Mapped[str] = mapped_column(String(40), default="")
+    snapshot_node: Mapped[str] = mapped_column(String(120), default="")
+    snapshot_vmid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    snapshot_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    packages_changed: Mapped[int] = mapped_column(Integer, default=0)
+    rebooted: Mapped[bool] = mapped_column(Boolean, default=False)
+    reboot_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    log: Mapped[str] = mapped_column(Text, default="")
+    log_sha256: Mapped[str] = mapped_column(String(64), default="")
 
     system = relationship("System")
 
