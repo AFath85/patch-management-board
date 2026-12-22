@@ -264,7 +264,7 @@ Auf jedem Linux-System als root (IP der Portal-VM anpassen):
 
 ```bash
 PORTAL_IP=192.168.6.78
-PUBKEY='ssh-ed25519 AAAA... patchscan@patchportal'     # Inhalt von secrets/scan_ed25519.pub
+PUBKEY='ssh-ed25519 AAAA... patchscan@patchportal'     # Ausgabe von: cat /opt/patchportal/secrets/scan_ed25519.pub (auf der Portal-VM)
 
 useradd --system --create-home --shell /bin/bash patchscan
 install -d -m 700 -o patchscan -g patchscan /home/patchscan/.ssh
@@ -312,11 +312,20 @@ EOF'
 
 Gepatcht wird mit einem **eigenen Konto `patchadm`**, getrennt vom Scan-Konto. Es braucht volle sudo-Rechte, weil
 Paketinstallationen root erfordern. Der Schlüssel funktioniert nur von der IP der Portal-VM aus. Auf jedem System, das
-über das Portal gepatcht werden soll, als root:
+über das Portal gepatcht werden soll, als root.
+
+Den öffentlichen Schlüssel für `PUBKEY` zuerst **auf der Portal-VM** anzeigen und die komplette Zeile kopieren
+(den Schlüssel selbst erzeugt Abschnitt 6):
+
+```bash
+cat /opt/patchportal/secrets/patch_ed25519.pub
+```
+
+Dann auf dem Zielsystem:
 
 ```bash
 PORTAL_IP=192.168.6.78                                     # IP der Portal-VM
-PUBKEY='ssh-ed25519 AAAA... patchadm@patchportal'           # Inhalt von secrets/patch_ed25519.pub
+PUBKEY='ssh-ed25519 AAAA... patchadm@patchportal'           # Ausgabe von: cat /opt/patchportal/secrets/patch_ed25519.pub
 
 id patchadm >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash patchadm
 install -d -m 700 -o patchadm -g patchadm /home/patchadm/.ssh
