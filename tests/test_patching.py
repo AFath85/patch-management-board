@@ -296,6 +296,8 @@ def test_execute_run_vmware_host(db):
     assert seen["pp_hooks"] == ["firewall_open", "vmware_suspend"]
     assert seen["pp_vm_password"] == "geheim-123"
     assert seen["pp_fw_failsafe_seconds"] > settings.patch_timeout_seconds
+    assert 0 < seen["pp_suspend_budget_seconds"] < settings.patch_timeout_seconds
+    assert seen["pp_suspend_vm_timeout"] == settings.patch_vm_suspend_timeout_seconds
     assert run.status == "ok"
     assert "2 VM(s) suspendiert" in run.summary and "nicht automatisch fortgesetzt" in run.summary
     assert "Kernelmodule neu gebaut" in run.summary and "Firewall-Regeln des Portals wieder entfernt" in run.summary
@@ -325,3 +327,19 @@ def test_execute_run_vmware_failure_and_open_firewall(db):
     run = service.execute_run(db, service.queue_manual(db, s, "anna", "Test 2"), executor=ok_but_fw_open,
                               host_key_fn=lambda a, p, f: "x\n", scan_fn=lambda: None, mail_fn=lambda *a: None)
     assert run.status == "warnung" and "ACHTUNG: Firewall" in run.summary
+
+
+def test_vm_password_never_in_environment_or_command_line():
+    """sudo protokolliert Kommandozeile und Umgebung; das VM-Passwort darf nur über stdin ankommen."""
+    import yaml
+    from app.patching.executor import PLAYBOOK
+    play = yaml.safe_load(PLAYBOOK.read_text())[0]
+    tasks = []
+    for t in play["tasks"]:
+        tasks += t.get("block", []) + t.get("always", []) + ([t] if "block" not in t else [])
+    users = [t for t in tasks if "pp_vm_password" in yaml.safe_dump(t)]
+    assert [t["name"] for t in users] == ["Laufende VMware-VMs suspendieren"]
+    task = users[0]
+    assert task["no_log"] is True and "loop" in task
+    assert task["args"]["stdin"] == "{{ pp_vm_password }}"
+    assert "environment" not in task and "pp_vm_password" not in task["ansible.builtin.shell"]

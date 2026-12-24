@@ -6,6 +6,7 @@
 #   pp_min_free_mb: Mindestens freier Platz in / und /var
 #   pp_hooks: Zusatzschritte, z. B. ["firewall_open", "vmware_suspend"]
 #   pp_vm_password: Passwort verschlüsselter VMware-VMs (nur zur Laufzeit, nie protokolliert)
+#   pp_suspend_budget_seconds / pp_suspend_vm_timeout: Zeitbudget für alle VMs zusammen / pro VM
 #   pp_fw_failsafe_seconds: Nach dieser Zeit schließt der Host die geöffnete Firewall selbst wieder
 #
 # Firewall: Das Portal fügt nur eine eigene, markierte Regel (Kommentar "patchportal") vorn in OUTPUT ein und
@@ -23,6 +24,8 @@
     pp_hooks: []
     pp_vm_password: ""
     pp_fw_failsafe_seconds: 7200
+    pp_suspend_budget_seconds: 2700
+    pp_suspend_vm_timeout: 600
     pp_fw_rule: "-m comment --comment patchportal -j ACCEPT"
     pp_rdp_rule: "-p tcp --dport 3389 -m conntrack --ctstate NEW -m comment --comment patchportal-rdp -j REJECT"
   tasks:
@@ -85,36 +88,56 @@
           ansible.builtin.shell: iptables -C INPUT {{ pp_rdp_rule }} 2>/dev/null || iptables -I INPUT 1 {{ pp_rdp_rule }}
           when: "'vmware_suspend' in pp_hooks"
 
+        - name: Laufende VMware-VMs auflisten
+          ansible.builtin.shell: "vmrun -T ws list | grep -E '\\.vmx$' || true"
+          register: pp_vms_found
+          changed_when: false
+          when: "'vmware_suspend' in pp_hooks"
+
+        - name: Zeitbudget für das Suspendieren festlegen
+          ansible.builtin.set_fact:
+            pp_suspend_deadline: "{{ now(utc=true).timestamp() | int + (pp_suspend_budget_seconds | int) }}"
+          when: "'vmware_suspend' in pp_hooks"
+
         - name: Laufende VMware-VMs suspendieren
+          # Eine VM pro Schleifendurchlauf (Fortschritt pro VM). Das VM-Passwort kommt über stdin, nicht über
+          # Umgebung oder Kommandozeile von sudo: sudo protokolliert beides. Sichtbar bleibt es nur kurz in der
+          # Prozessliste, weil vmrun es ausschließlich als Argument (-vp) annimmt.
           ansible.builtin.shell: |
             set -u
-            list_vms() { vmrun -T ws list | grep -E '\.vmx$' || true; }
-            rc=0
-            while IFS= read -r vmx; do
-              [ -n "$vmx" ] || continue
-              if grep -qiE '^[[:space:]]*encryption\.keySafe' "$vmx" 2>/dev/null; then
-                if [ -z "${PP_VM_PW:-}" ]; then echo "PASSWORT FEHLT (verschlüsselt): $vmx"; rc=3; continue; fi
-                out=$(timeout 600 vmrun -T ws -vp "$PP_VM_PW" suspend "$vmx" 2>&1); r=$?
-              else
-                out=$(timeout 600 vmrun -T ws suspend "$vmx" 2>&1); r=$?
-              fi
-              [ -n "${PP_VM_PW:-}" ] && out=${out//"$PP_VM_PW"/***}
-              if [ $r -eq 0 ]; then echo "SUSPENDIERT: $vmx"; else echo "FEHLER ($r): $vmx $out"; rc=2; fi
-            done < <(list_vms)
-            exit $rc
+            IFS= read -r PP_VM_PW || true
+            vmx={{ item | quote }}
+            t={{ [pp_suspend_vm_timeout | int, (pp_suspend_deadline | int) - (now(utc=true).timestamp() | int)] | min }}
+            if [ "$t" -le 10 ]; then echo "ZEITBUDGET ERSCHÖPFT, nicht versucht: $vmx"; exit 0; fi
+            if grep -qiE '^[[:space:]]*encryption\.keySafe' "$vmx" 2>/dev/null; then
+              if [ -z "$PP_VM_PW" ]; then echo "PASSWORT FEHLT (verschlüsselt): $vmx"; exit 0; fi
+              out=$(timeout "$t" vmrun -T ws -vp "$PP_VM_PW" suspend "$vmx" 2>&1 </dev/null); r=$?
+            else
+              out=$(timeout "$t" vmrun -T ws suspend "$vmx" 2>&1 </dev/null); r=$?
+            fi
+            [ -n "$PP_VM_PW" ] && out=${out//"$PP_VM_PW"/***}
+            if [ $r -eq 0 ]; then echo "SUSPENDIERT: $vmx"
+            elif [ $r -eq 124 ]; then echo "ZEITÜBERSCHREITUNG nach ${t}s: $vmx"
+            else echo "FEHLER ($r): $vmx $(echo "$out" | tr '\n' ' ' | cut -c1-300)"; fi
           args:
             executable: /bin/bash
-          environment:
-            PP_VM_PW: "{{ pp_vm_password }}"
+            stdin: "{{ pp_vm_password }}"
+          loop: "{{ pp_vms_found.stdout_lines | default([]) }}"
+          timeout: "{{ (pp_suspend_vm_timeout | int) + 60 }}"
           register: pp_suspend
-          changed_when: "'SUSPENDIERT' in pp_suspend.stdout"
+          changed_when: "'SUSPENDIERT' in (pp_suspend.stdout | default(''))"
           failed_when: false
           no_log: true
           when: "'vmware_suspend' in pp_hooks"
 
         - name: Ergebnis Suspend
+          ansible.builtin.set_fact:
+            pp_suspend_lines: "{{ (pp_suspend.results | default([])) | map(attribute='stdout', default='') | select | list }}"
+          when: "'vmware_suspend' in pp_hooks"
+
+        - name: Ergebnis Suspend anzeigen
           ansible.builtin.debug:
-            msg: "{{ pp_suspend.stdout_lines | default([]) }}"
+            msg: "{{ pp_suspend_lines }}"
           when: "'vmware_suspend' in pp_hooks"
 
         - name: Prüfen, ob noch VMs laufen
@@ -127,7 +150,7 @@
           ansible.builtin.fail:
             msg: >-
               {{ pp_vms_left.stdout }} VM(s) laufen noch, es wird nicht gepatcht.
-              {{ (pp_suspend.stdout_lines | default([])) | reject('match', '^SUSPENDIERT') | join('; ') }}
+              {{ pp_suspend_lines | reject('match', '^SUSPENDIERT') | join('; ') }}
           when: "'vmware_suspend' in pp_hooks and (pp_vms_left.stdout | int) > 0"
 
         # ---------- Debian / Ubuntu ----------
@@ -244,6 +267,6 @@
               pp_rebooted: "{{ pp_reboot is defined and (pp_reboot.rebooted | default(false)) }}"
               pp_new_failed_units: "{{ (pp_failed_after.stdout_lines | default([])) | difference(pp_failed_before.stdout_lines | default([])) }}"
               pp_free_mb: "{{ pp_free.stdout | default(0) | int }}"
-              pp_vms_suspended: "{{ (pp_suspend.stdout_lines | default([])) | select('match', '^SUSPENDIERT: ') | map('regex_replace', '^SUSPENDIERT: ', '') | list }}"
+              pp_vms_suspended: "{{ (pp_suspend_lines | default([])) | select('match', '^SUSPENDIERT') | map('regex_replace', '^SUSPENDIERT: ', '') | list }}"
               pp_vm_modules_rebuilt: "{{ pp_modconfig is defined and pp_modconfig is not skipped and pp_modconfig is succeeded }}"
               pp_fw_closed: "{{ pp_fw_closed is defined and pp_fw_closed is not skipped and pp_fw_closed is succeeded }}"

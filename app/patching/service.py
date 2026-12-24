@@ -267,7 +267,9 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
         hooks = [h for h in hooks_of(s) if h in PLAYBOOK_HOOKS]
         extravars = {"pp_scope": run.scope, "pp_reboot_policy": run.reboot_policy,
                      "pp_security_packages": sec_pkgs, "pp_min_free_mb": settings.patch_min_free_mb,
-                     "pp_hooks": hooks, "pp_fw_failsafe_seconds": settings.patch_timeout_seconds + 600}
+                     "pp_hooks": hooks, "pp_fw_failsafe_seconds": settings.patch_timeout_seconds + 600,
+                     "pp_suspend_budget_seconds": settings.patch_vm_suspend_budget_seconds,
+                     "pp_suspend_vm_timeout": settings.patch_vm_suspend_timeout_seconds}
         if "vmware_suspend" in hooks:
             # Klartext nur hier im Speicher und als no_log-Variable im Playbook; nie im Protokoll
             extravars["pp_vm_password"] = unseal_vm_password(s.id, s.vm_password_sealed)
