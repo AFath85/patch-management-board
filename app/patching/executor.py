@@ -74,7 +74,9 @@ def run_playbook(address: str, port: int, known_hosts: str, extravars: dict, tim
             quiet=True, timeout=timeout or settings.patch_timeout_seconds,
             envvars={"ANSIBLE_HOST_KEY_CHECKING": "True", "ANSIBLE_NOCOLOR": "1", "ANSIBLE_RETRY_FILES_ENABLED": "0",
                      "ANSIBLE_STDOUT_CALLBACK": "default", "ANSIBLE_SHOW_CUSTOM_STATS": "1",
-                     "ANSIBLE_INJECT_FACT_VARS": "False", "ANSIBLE_DEPRECATION_WARNINGS": "False",
+                     "ANSIBLE_INJECT_FACT_VARS": "False",
+                     # keine Modulaufrufe samt Parametern ins Journal des Zielsystems schreiben
+                     "ANSIBLE_NO_TARGET_SYSLOG": "True", "ANSIBLE_DEPRECATION_WARNINGS": "False",
                      "ANSIBLE_HOME": f"{work}/.ansible", "ANSIBLE_LOCAL_TEMP": f"{work}/.ansible/tmp",
                      "ANSIBLE_SSH_CONTROL_PATH_DIR": f"{work}/.ansible/cp"},
             event_handler=lambda ev: lines.append(ev.get("stdout", "")) or True,
