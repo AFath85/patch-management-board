@@ -16,7 +16,7 @@
       <td><span class="run-{{ r.status }}">{{ PATCH_RUN_STATES[r.status] }}</span></td>
       <td class="num">{{ r.packages_changed }}</td>
       <td>{{ 'ja' if r.rebooted else ('ausstehend' if r.reboot_pending else '–') }}</td>
-      <td class="small">{{ r.summary|truncate(140) }}</td>
+      <td class="small">{{ r.step if r.status == 'laeuft' else r.summary|truncate(140) }}</td>
     </tr>
   {% else %}
     <tr><td colspan="10" class="muted">Noch keine Patchläufe.</td></tr>

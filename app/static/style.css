@@ -128,3 +128,12 @@ details > summary { cursor: pointer; padding: 4px 0; }
 pre.log { max-width: none; max-height: 600px; overflow: auto; }
 details > summary.btn { display: inline-block; list-style: none; }
 .breakall { word-break: break-all; }
+
+/* Live-Anzeige */
+.live-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+progress { width: 100%; max-width: 420px; height: 8px; margin: 6px 0 2px; accent-color: var(--accent); display: block; }
+.last-run { margin: 10px 0 0; }
+.live-note { color: #b54708; margin: 6px 0 0; }
