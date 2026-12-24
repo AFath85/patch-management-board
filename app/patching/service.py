@@ -277,7 +277,8 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
                      "pp_security_packages": sec_pkgs, "pp_min_free_mb": settings.patch_min_free_mb,
                      "pp_hooks": hooks, "pp_fw_failsafe_seconds": settings.patch_timeout_seconds + 600,
                      "pp_suspend_budget_seconds": settings.patch_vm_suspend_budget_seconds,
-                     "pp_suspend_vm_timeout": settings.patch_vm_suspend_timeout_seconds}
+                     "pp_suspend_vm_timeout": settings.patch_vm_suspend_timeout_seconds,
+                     "pp_distro_source_pattern": settings.patch_distro_source_pattern}
         if "vmware_suspend" in hooks:
             # Klartext nur hier im Speicher und als no_log-Variable im Playbook; nie im Protokoll
             extravars["pp_vm_password"] = unseal_vm_password(s.id, s.vm_password_sealed)
@@ -297,6 +298,7 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
         need = str(st.get("pp_reboot_needed", "")).lower() == "true"
         run.reboot_pending = need and not run.rebooted
         new_failed = st.get("pp_new_failed_units") or []
+        source_errors = st.get("pp_source_errors") or []
         vms = st.get("pp_vms_suspended") or []
         hook_parts = []
         if "vmware_suspend" in hooks:
@@ -317,7 +319,7 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
             if hook_parts:
                 raise PatchError((res.error or "Ansible-Lauf fehlgeschlagen").rstrip(".") + ". " + " ".join(hook_parts))
             raise PatchError(res.error or "Ansible-Lauf fehlgeschlagen.")
-        status = "warnung" if (new_failed or run.reboot_pending or (hooks and not fw_closed)) else "ok"
+        status = "warnung" if (new_failed or source_errors or run.reboot_pending or (hooks and not fw_closed)) else "ok"
         parts = ["Updates eingespielt." if str(st.get("pp_changed", "")).lower() == "true" else "Keine Änderungen nötig."]
         if run.rebooted:
             parts.append("System wurde neu gestartet.")
@@ -325,6 +327,11 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
             parts.append("Neustart nötig, laut Einstellung nicht automatisch durchgeführt.")
         if new_failed:
             parts.append("Neu fehlgeschlagene Dienste: " + ", ".join(map(str, new_failed)))
+        if source_errors:
+            unreachable = [str(e)[4:].split(" ", 1)[1] if " " in str(e) else str(e)
+                           for e in source_errors if str(e).startswith("Err:")]
+            parts.append("WARNUNG: Fremdquellen nicht erreichbar, ihre Pakete wurden nicht aktualisiert: "
+                         + " | ".join((unreachable or list(map(str, source_errors)))[:5]))
         parts += hook_parts
         if skipped_hooks:
             parts.append("Nicht automatisiert: " + ", ".join(skipped_hooks) + ".")
