@@ -343,3 +343,19 @@ def test_vm_password_never_in_environment_or_command_line():
     assert task["no_log"] is True and "loop" in task
     assert task["args"]["stdin"] == "{{ pp_vm_password }}"
     assert "environment" not in task and "pp_vm_password" not in task["ansible.builtin.shell"]
+
+
+def test_unreachable_third_party_source_is_warning(db):
+    s = _system(db)
+
+    def executor(addr, port, kh, extravars):
+        assert "ubuntu" in extravars["pp_distro_source_pattern"]
+        return ExecResult(ok=True, log="", stats={"pp_changed": True, "pp_source_errors": [
+            "Err:9 http://downloads.linux.hpe.com/SDR/repo/mcp stretch/current InRelease",
+            "W: Failed to fetch http://downloads.linux.hpe.com/SDR/repo/mcp/dists/stretch/current/InRelease"]})
+
+    run = service.execute_run(db, service.queue_manual(db, s, "anna", "Test"), executor=executor,
+                              host_key_fn=lambda a, p, f: "x\n", scan_fn=lambda: None, mail_fn=lambda *a: None)
+    assert run.status == "warnung"
+    assert "Fremdquellen nicht erreichbar" in run.summary
+    assert "http://downloads.linux.hpe.com/SDR/repo/mcp stretch/current InRelease" in run.summary

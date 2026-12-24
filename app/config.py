@@ -72,6 +72,9 @@ class Settings:
     # Zeitbudget für das Suspendieren aller VMware-VMs zusammen und pro VM (Sekunden)
     patch_vm_suspend_budget_seconds: int = field(default_factory=lambda: _int("PATCH_VM_SUSPEND_BUDGET_SECONDS", 2700))
     patch_vm_suspend_timeout_seconds: int = field(default_factory=lambda: _int("PATCH_VM_SUSPEND_TIMEOUT_SECONDS", 600))
+    # Regex auf URLs der Paketquellen der Distribution (eigene Mirrors hier ergänzen)
+    patch_distro_source_pattern: str = field(default_factory=lambda: os.environ.get(
+        "PATCH_DISTRO_SOURCE_PATTERN", r"(ubuntu\.com|debian\.org|ubuntu\.org)/"))
     patch_min_free_mb: int = field(default_factory=lambda: _int("PATCH_MIN_FREE_MB", 500))
     patch_work_dir: str = field(default_factory=lambda: os.environ.get("PATCH_WORK_DIR", "/tmp/patchportal-runs"))
 

@@ -355,6 +355,12 @@ Updates anstehen. Pro Fenster gibt es höchstens einen Lauf. Sperrzeiten werden 
 dem täglichen Scan (`SCAN_CRON`, Standard 02:00) beginnen lassen, z. B. 03:00, damit der Lauf auf frischen Daten beruht.
 Ankündigungen gehen an die beim System eingetragenen Adressen, sobald der Vorlauf erreicht ist.
 
+**Nicht erreichbare Paketquellen (Debian/Ubuntu):** Der Lauf führt `apt-get update` aus. Antwortet eine Fremdquelle
+nicht (z. B. eine veraltete Herstellerquelle), wird trotzdem gepatcht; der Lauf endet mit *Warnung* und nennt die Quelle.
+Sind Quellen der Distribution nicht erreichbar (`PATCH_DISTRO_SOURCE_PATTERN`, Standard `ubuntu.com`/`debian.org`;
+eigene Mirrors dort ergänzen) oder antwortet gar keine Quelle, bricht der Lauf ab, ohne etwas zu installieren.
+Dauerhaft tote Quellen am besten in `/etc/apt/sources.list.d/` auskommentieren.
+
 **Noch nicht automatisiert:** Bei *Nextcloud* wird nur das Betriebssystem gepatcht, die Nextcloud-Anwendung weiter
 von Hand.
 
