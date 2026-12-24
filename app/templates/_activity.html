@@ -1,0 +1,25 @@
+{% from "_macros.html" import run_step %}
+{% if active_runs or active_scan %}
+<table class="tbl">
+  <thead><tr><th>Lauf</th><th>System</th><th>Status</th><th>Aktueller Schritt</th><th>Laufzeit</th></tr></thead>
+  <tbody>
+  {% for r in active_runs %}
+    <tr>
+      <td><a href="/patch-runs/{{ r.id }}">Patchlauf {{ r.id }}</a></td>
+      <td><a href="/systems/{{ r.system_id }}">{{ r.system.name }}</a></td>
+      <td><span class="run-{{ r.status }}">{{ PATCH_RUN_STATES[r.status] }}</span></td>
+      <td>{{ run_step(r) }}</td>
+      <td class="nowrap">{{ r.started_at|since }}</td>
+    </tr>
+  {% endfor %}
+  {% if active_scan %}
+    <tr><td><a href="/scans">Scan {{ active_scan.id }}</a></td><td class="muted">–</td><td><span class="run-laeuft">läuft</span></td>
+        <td>Updates und CVEs abfragen ({{ active_scan.trigger }})</td><td class="nowrap">{{ active_scan.started_at|since }}</td></tr>
+  {% endif %}
+  </tbody>
+</table>
+{% else %}<p class="muted">Im Moment läuft nichts.</p>{% endif %}
+{% if last_patch_run %}
+<p class="small muted last-run">Zuletzt beendet: <a href="/patch-runs/{{ last_patch_run.id }}">Patchlauf {{ last_patch_run.id }}</a> auf {{ last_patch_run.system.name }},
+  {{ last_patch_run.finished_at|dt }}, <span class="run-{{ last_patch_run.status }}">{{ PATCH_RUN_STATES[last_patch_run.status] }}</span></p>
+{% endif %}

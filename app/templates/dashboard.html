@@ -7,6 +7,11 @@
   {% if last_run %}{{ last_run.started_at|dt }} · {{ last_run.status }} · {{ last_run.systems_ok }} ok, {{ last_run.systems_failed }} Fehler
   {% else %}noch keiner{% endif %}</p>
 
+<section class="card">
+  <h2>Aktuelle Vorgänge</h2>
+  <div data-live="/live/activity" data-interval="5000">{% include "_activity.html" %}</div>
+</section>
+
 <section class="tiles">
   {% for p in PRIORITIES %}
   <a class="tile" href="/findings?priority={{ p }}">
@@ -104,4 +109,5 @@
   </table>
 </section>
 </div>
+<script src="/static/live.js" defer></script>
 {% endblock %}

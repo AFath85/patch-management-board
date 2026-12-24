@@ -22,7 +22,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import audit
 from .auth import (ROLE_LABEL, ROLE_LEVEL, CurrentUser, LoginRequired, client_ip, csrf_token, msal_app,
-                   require_admin, require_owner, require_reader, verify_csrf)
+                   require_admin, require_owner, require_reader, require_reader_passive, verify_csrf)
 from .config import settings
 from .crypto import CryptoError, build_aad, get_wrapper, seal, unseal, Sealed
 from .db import get_db
@@ -64,7 +64,18 @@ def aware(dt: datetime | None) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def fmt_since(dt: datetime | None) -> str:
+    """Vergangene Zeit seit dt, z. B. „45 s“, „12 min“ oder „1 h 05 min“."""
+    if dt is None:
+        return "–"
+    sec = max(0, int((datetime.now(timezone.utc) - aware(dt)).total_seconds()))
+    if sec < 60:
+        return f"{sec} s"
+    return f"{sec // 60} min" if sec < 3600 else f"{sec // 3600} h {sec % 3600 // 60:02d} min"
+
+
 templates.env.filters["dt"] = fmt_dt
+templates.env.filters["since"] = fmt_since
 templates.env.filters["d"] = lambda dt: fmt_dt(dt, False)
 templates.env.filters["num"] = lambda x, n=1: "–" if x is None else f"{x:.{n}f}".replace(".", ",")
 templates.env.filters["pct"] = lambda x: "–" if x is None else f"{x * 100:.1f} %".replace(".", ",")
@@ -244,7 +255,37 @@ def dashboard(request: Request, user: CurrentUser = Depends(require_reader), db:
         sys_counts.setdefault(sid, {})[prio] = n
     return render(request, "dashboard.html", user, counts=counts, overdue=overdue, systems=systems, reboot=reboot,
                   failed=failed, top=top, chart=build_chart(history), history=history, last_run=last_run,
-                  sys_counts=sys_counts, third_party=third_party)
+                  sys_counts=sys_counts, third_party=third_party, **_activity(db))
+
+
+def _activity(db: Session) -> dict:
+    """Was der Worker gerade tut: laufende und wartende Patchläufe, laufender Scan, zuletzt beendeter Lauf."""
+    runs = list(db.execute(select(PatchRun).where(PatchRun.status.in_(patching.ACTIVE_STATES))
+                           .order_by(PatchRun.id)).scalars())
+    # Bricht der Worker mitten im Scan ab, bleibt der Eintrag auf „laeuft“ stehen. Alte Einträge deshalb ignorieren.
+    since = datetime.now(timezone.utc) - timedelta(hours=2)
+    scan = db.execute(select(ScanRun).where(ScanRun.status == "laeuft", ScanRun.started_at > since)
+                      .order_by(ScanRun.id.desc()).limit(1)).scalar()
+    last = db.execute(select(PatchRun).where(PatchRun.finished_at.is_not(None))
+                      .order_by(PatchRun.finished_at.desc()).limit(1)).scalar()
+    return {"active_runs": sorted(runs, key=lambda r: r.status != "laeuft"), "active_scan": scan,
+            "last_patch_run": last}
+
+
+# Ausschnitte für app/static/live.js. Ohne render(), damit weder Sitzung noch Flash-Meldung verändert werden.
+
+@app.get("/live/activity")
+def live_activity(request: Request, _: CurrentUser = Depends(require_reader_passive), db: Session = Depends(get_db)):
+    return templates.TemplateResponse(request, "_activity.html", _activity(db))
+
+
+@app.get("/live/patch-runs/{run_id}")
+def live_patch_run(run_id: int, request: Request, _: CurrentUser = Depends(require_reader_passive),
+                   db: Session = Depends(get_db)):
+    run = db.get(PatchRun, run_id)
+    if not run:
+        raise HTTPException(404, "Patchlauf nicht gefunden.")
+    return templates.TemplateResponse(request, "_run_live.html", {"run": run}, headers={"X-Live-State": run.status})
 
 
 CHART_COLORS = {"kritisch": "#dc3c3d", "hoch": "#f18a59", "mittel": "#d99a0b", "niedrig": "#8a8a8a"}

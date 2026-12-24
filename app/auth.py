@@ -78,6 +78,22 @@ def current_user(request: Request) -> CurrentUser:
                        roles=sess.get("roles", []))
 
 
+def require_reader_passive(request: Request) -> CurrentUser:
+    """Für die automatische Live-Anzeige: liest die Sitzung nur und verlängert die Leerlaufzeit nicht.
+
+    Die Anzeige läuft auch nach Ablauf der Leerlaufzeit weiter (höchstens bis session_max_hours), damit man einen
+    langen Patchlauf verfolgen kann. Jede andere Seite verlangt dann eine neue Anmeldung.
+    """
+    sess = request.session
+    if not sess.get("uid") or int(time.time()) - sess.get("login_at", 0) > settings.session_max_hours * 3600:
+        raise HTTPException(status_code=401, detail="Sitzung abgelaufen.")
+    user = CurrentUser(id=sess["uid"], oid=sess["oid"], name=sess.get("name", ""), upn=sess.get("upn", ""),
+                       roles=sess.get("roles", []))
+    if user.level < 1:
+        raise HTTPException(status_code=403, detail="Für diese Aktion fehlt die nötige Rolle.")
+    return user
+
+
 def require(level: int):
     def dep(request: Request) -> CurrentUser:
         user = current_user(request)

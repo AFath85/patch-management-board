@@ -1,0 +1,8 @@
+{% from "_macros.html" import run_step %}
+<section class="card live">
+  <h2>Aktueller Stand</h2>
+  {{ run_step(run) }}
+  {% if run.started_at %}<p class="muted small">Laufzeit insgesamt: {{ run.started_at|since }}</p>{% endif %}
+  <h3>Protokoll (live)</h3>
+  <pre class="log" data-follow>{{ run.log or 'Noch keine Ausgabe.' }}</pre>
+</section>

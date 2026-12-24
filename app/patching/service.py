@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -14,6 +14,7 @@ from ..config import settings
 from ..maintenance import occurrences
 from ..models import ChangeFreeze, PatchHistoryEntry, PatchRun, PendingUpdate, System, SystemGroup
 from . import proxmox
+from .progress import RunProgress
 from .secrets import unseal_vm_password
 from .executor import ExecResult, PatchError, pinned_known_hosts, run_playbook
 
@@ -202,6 +203,9 @@ def _finish(db: Session, run: PatchRun, status: str, summary: str, log_lines: li
     run.log = "\n".join(log_lines)
     run.log_sha256 = hashlib.sha256(run.log.encode()).hexdigest()
     run.finished_at = now()
+    # Direkt per SQL, weil der Live-Stand an der Session vorbei geschrieben sein kann
+    db.execute(update(PatchRun).where(PatchRun.id == run.id).values(
+        step="", step_detail="", step_done=0, step_total=0, step_started_at=None))
     db.commit()
 
 
@@ -220,9 +224,12 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
 
     s = run.system
     lines: list[str] = []
+    progress = RunProgress(db, run.id, lines)
 
-    def note(msg: str) -> None:
+    def note(msg: str, step: str = "") -> None:
         lines.append(f"[{datetime.now(ZoneInfo(settings.timezone)).strftime('%d.%m.%Y %H:%M:%S')}] {msg}")
+        if step:
+            progress.step(step)
 
     if run.not_after and now() > _aware(run.not_after):
         note("Wartungsfenster ist zu weit fortgeschritten. Lauf nicht gestartet.")
@@ -233,7 +240,8 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
     run.status, run.started_at = "laeuft", now()
     db.commit()
     audit.log_event(db, "patch.start", system=s, details={"lauf": run.id, "ausloeser": run.trigger})
-    note(f"Patchlauf {run.id} auf {s.name} ({s.address}), Umfang: {run.scope}, Neustart: {run.reboot_policy}")
+    note(f"Patchlauf {run.id} auf {s.name} ({s.address}), Umfang: {run.scope}, Neustart: {run.reboot_policy}",
+         step="Verbindung zum System prüfen")
 
     status, summary = "fehler", ""
     ansible_started = False
@@ -253,7 +261,7 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
             px = (proxmox_factory or proxmox.Proxmox)()
             try:
                 name = proxmox.snapshot_name(run.id, now())
-                note(f"Lege Proxmox-Snapshot {name} von VM {s.proxmox_vmid} an …")
+                note(f"Lege Proxmox-Snapshot {name} von VM {s.proxmox_vmid} an …", step="Proxmox-Snapshot anlegen")
                 node = px.create_snapshot(s.proxmox_vmid, name, f"Vor Patchlauf {run.id} ({s.name})")
                 run.snapshot_name, run.snapshot_node, run.snapshot_vmid = name, node, s.proxmox_vmid
                 db.commit()
@@ -277,9 +285,12 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
                 note("Hinweis: Kein VM-Passwort hinterlegt. Verschlüsselte VMs können nicht suspendiert werden.")
         if hooks:
             note("Zusatzschritte: " + ", ".join(hooks))
-        note("Starte Ansible …")
+        progress.update_count = len(relevant_updates(db, s, run.scope))
+        note("Starte Ansible …", step="Ansible starten")
         ansible_started = True
-        res: ExecResult = (executor or run_playbook)(s.address, s.ssh_port, known_hosts, extravars)
+        res: ExecResult = (executor(s.address, s.ssh_port, known_hosts, extravars) if executor else
+                           run_playbook(s.address, s.ssh_port, known_hosts, extravars, on_event=progress.on_event))
+        progress.live = []
         lines.append(res.log)
         st = res.stats or {}
         run.rebooted = str(st.get("pp_rebooted", "")).lower() == "true"
@@ -328,6 +339,7 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
 
     # Nachscan: Historie und Findings aktualisieren, dann Änderungen diesem Lauf zuordnen
     if ansible_started:
+        progress.step("Nachscan: Ergebnis prüfen und Historie aktualisieren")
         try:
             (scan_fn or (lambda: run_scan(db, trigger=f"nach Patchlauf {run.id}", system_ids=[s.id],
                                           actor=run.requested_by)))()
@@ -369,7 +381,11 @@ def recover_stale(db: Session) -> int:
     n = 0
     for run in db.execute(select(PatchRun).where(PatchRun.status == "laeuft")).scalars():
         run.status, run.finished_at = "abgebrochen", now()
-        run.summary = "Worker wurde während des Laufs neu gestartet. Zustand des Systems prüfen."
+        run.summary = ("Worker wurde während des Laufs neu gestartet. Zustand des Systems prüfen."
+                       + (f" Letzter bekannter Schritt: {run.step}." if run.step else ""))
+        run.step, run.step_detail, run.step_done, run.step_total, run.step_started_at = "", "", 0, 0, None
+        if run.log:
+            run.log_sha256 = hashlib.sha256(run.log.encode()).hexdigest()
         audit.log_event(db, "patch.finish", system=run.system, commit=False,
                         details={"lauf": run.id, "status": run.status})
         n += 1

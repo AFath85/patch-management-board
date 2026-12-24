@@ -29,4 +29,13 @@
 {% else %}<span class="muted">Wartungsfenster</span>{% endif %}
 {%- endmacro %}
 
+{% macro run_step(r) -%}
+{% if r.status == 'laeuft' %}
+<div class="live-step"><span class="pulse" aria-hidden="true"></span><strong>{{ r.step or 'Lauf wird vorbereitet' }}</strong>
+  {% if r.step_started_at %}<span class="muted small">seit {{ r.step_started_at|since }}</span>{% endif %}</div>
+{% if r.step_total %}<progress max="{{ r.step_total }}" value="{{ r.step_done }}" aria-label="{{ r.step_done }} von {{ r.step_total }} erledigt"></progress>{% endif %}
+{% if r.step_detail %}<div class="small">{{ r.step_detail }}</div>{% endif %}
+{% else %}<span class="muted">Wartet, startet automatisch, sobald kein anderer Lauf mehr aktiv ist.</span>{% endif %}
+{%- endmacro %}
+
 {% macro csrf_field(csrf) -%}<input type="hidden" name="csrf_token" value="{{ csrf }}">{%- endmacro %}

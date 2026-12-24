@@ -258,6 +258,12 @@ class PatchRun(Base):
     snapshot_node: Mapped[str] = mapped_column(String(120), default="")
     snapshot_vmid: Mapped[int | None] = mapped_column(Integer, nullable=True)
     snapshot_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Live-Stand während des Laufs, siehe app/patching/progress.py
+    step: Mapped[str] = mapped_column(String(200), default="")
+    step_detail: Mapped[str] = mapped_column(String(300), default="")
+    step_done: Mapped[int] = mapped_column(Integer, default=0)
+    step_total: Mapped[int] = mapped_column(Integer, default=0)
+    step_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     packages_changed: Mapped[int] = mapped_column(Integer, default=0)
     rebooted: Mapped[bool] = mapped_column(Boolean, default=False)
     reboot_pending: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -465,6 +465,9 @@ docker compose up -d --build # Datenbank-Migrationen laufen beim Start automatis
 ```
 
 Beim Update auf die Version mit Patchläufen vorher den Patch-Schlüssel anlegen (Abschnitt 6, `secrets/patch_ed25519`).
+
+Das Portal nicht aktualisieren, solange ein Patchlauf läuft (Dashboard, *Aktuelle Vorgänge*): Der Neustart des Workers
+bricht den Lauf mitten in der Ausführung ab.
 Fehlt die Datei, legt Docker an ihrer Stelle ein leeres Verzeichnis an. Dann `rm -r secrets/patch_ed25519` und den
 Schlüssel neu erzeugen.
 
