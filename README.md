@@ -37,6 +37,8 @@ Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur
   Wartungsfenster. Optional Proxmox-Snapshot vorher (wird nach einigen Tagen aufgeräumt), Neustart je nach Einstellung,
   Prüfung auf neu ausgefallene Dienste, Nachscan, Ergebnis-Mail, Protokoll mit SHA-256-Prüfsumme unter *Patchläufe*.
   Ankündigungs-Mails an betroffene Nutzer vor dem Fenster.
+- **Live-Stand:** Das Dashboard zeigt unter *Aktuelle Vorgänge*, was gerade läuft oder wartet. Die Patchlauf-Seite zeigt
+  aktuellen Schritt, Fortschritt pro VM beim Suspendieren und das mitlaufende Protokoll.
 - **Patch-Historie als ISMS-Nachweis:** Der Scan liest durchgeführte Updates ein, auch solche außerhalb des Portals
   (Debian/Ubuntu: `/var/log/apt/history.log`; RHEL-Familie: Vergleich der rpm-Paketliste mit dem vorigen Scan).
   Pro Änderung: Zeitpunkt, Paket, Version alt/neu, Auslöser, Befehl und die dadurch behobenen CVEs.
