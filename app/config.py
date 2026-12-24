@@ -69,6 +69,9 @@ class Settings:
     patch_auto_enabled: bool = field(default_factory=lambda: _bool("PATCH_AUTO_ENABLED", True))
     patch_min_window_minutes: int = field(default_factory=lambda: _int("PATCH_MIN_WINDOW_MINUTES", 30))
     patch_timeout_seconds: int = field(default_factory=lambda: _int("PATCH_TIMEOUT_SECONDS", 7200))
+    # Zeitbudget für das Suspendieren aller VMware-VMs zusammen und pro VM (Sekunden)
+    patch_vm_suspend_budget_seconds: int = field(default_factory=lambda: _int("PATCH_VM_SUSPEND_BUDGET_SECONDS", 2700))
+    patch_vm_suspend_timeout_seconds: int = field(default_factory=lambda: _int("PATCH_VM_SUSPEND_TIMEOUT_SECONDS", 600))
     patch_min_free_mb: int = field(default_factory=lambda: _int("PATCH_MIN_FREE_MB", 500))
     patch_work_dir: str = field(default_factory=lambda: os.environ.get("PATCH_WORK_DIR", "/tmp/patchportal-runs"))
 

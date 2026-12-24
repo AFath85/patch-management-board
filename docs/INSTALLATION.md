@@ -368,8 +368,11 @@ Skripte `firewall_allow.sh`, `vm_suspend_all.sh` und `firewall_block.sh` und lä
    die Regel nach `PATCH_TIMEOUT_SECONDS` + 10 Minuten von selbst entfernt, falls das Portal die Verbindung verliert.
 3. Neue RDP-Anmeldungen sperren (eigene REJECT-Regel für Port 3389, nur neue Verbindungen, ebenfalls nicht gespeichert).
 4. Alle laufenden VMs mit `vmrun -T ws suspend` suspendieren. Verschlüsselte VMs (Eintrag `encryption.keySafe` in der
-   `.vmx`, z. B. Win11 mit vTPM) bekommen das im System hinterlegte VM-Passwort (`-vp`). Läuft danach noch eine VM,
-   wird **nicht gepatcht**.
+   `.vmx`, z. B. Win11 mit vTPM) bekommen das im System hinterlegte VM-Passwort (`-vp`). Die VMs werden einzeln
+   nacheinander suspendiert, höchstens `PATCH_VM_SUSPEND_TIMEOUT_SECONDS` (600 s) pro VM und
+   `PATCH_VM_SUSPEND_BUDGET_SECONDS` (2700 s) für alle zusammen. Läuft danach noch eine VM, wird **nicht gepatcht**.
+   Das Budget muss deutlich kleiner als `PATCH_TIMEOUT_SECONDS` bleiben: Läuft das Gesamtlimit ab, wird Ansible hart
+   beendet, und Schritt 7 entfällt (dann räumt erst der Sicherheits-Timer bzw. ein Neustart die Regeln ab).
 5. Updates einspielen, bei Neustart-Regel *automatisch* neu starten.
 6. Nach dem Neustart (oder wenn `vmmon`/`vmnet` nicht geladen sind) `vmware-modconfig --console --install-all`
    ausführen und prüfen, ob die Module geladen sind.
@@ -391,8 +394,10 @@ Voraussetzungen auf dem Host:
 - Neustart-Regel *automatisch* wählen, sonst wird der neue Kernel erst beim nächsten Neustart von Hand aktiv
   (dann danach `vmware-modconfig --console --install-all` selbst ausführen).
 - VM-Passwort im System unter *Bearbeiten* eintragen. Es wird mit dem `CREDENTIAL_MASTER_KEY` verschlüsselt
-  gespeichert, nie angezeigt und nie protokolliert. Hinweis: `vmrun` nimmt das Passwort nur als Argument an, es steht
-  also für die Dauer des Suspend-Befehls in der Prozessliste des Hosts. Wer das vor anderen RDP-Nutzern verbergen will,
+  gespeichert, nie angezeigt und nie protokolliert. Auf dem Host kommt es über stdin an, also weder in der von sudo
+  protokollierten Kommandozeile noch in der Umgebung; Ansible schreibt außerdem keine Modulaufrufe ins Journal des
+  Hosts (`ANSIBLE_NO_TARGET_SYSLOG`). Hinweis: `vmrun` nimmt das Passwort nur als Argument an, es steht
+  also für die Dauer des Suspend-Befehls einer verschlüsselten VM in der Prozessliste des Hosts. Wer das vor anderen RDP-Nutzern verbergen will,
   hängt `/proc` mit `hidepid=2` ein.
 
 **Proxmox-Snapshots (optional):** Auf dem Proxmox-Host einen eigenen Benutzer mit API-Token und minimalen Rechten anlegen:
