@@ -29,6 +29,9 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://patchportal:${POSTGRES_PASSWORD}@db:5432/patchportal
+    volumes:
+      # CA-Zertifikat des Proxmox-Hosts, für die Snapshot-Übersicht
+      - ./certs:/certs:ro,z
     depends_on:
       db:
         condition: service_healthy

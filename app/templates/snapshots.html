@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Snapshots{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Snapshots{% if only %}: <a href="/systems/{{ only.id }}">{{ only.name }}</a>{% endif %}</h1>
+  {% if only %}<a class="btn" href="/snapshots">Alle Systeme</a>{% endif %}
+</div>
+<p class="muted">Aktueller Stand aus Proxmox. Snapshots, die das Portal vor einem Patchlauf angelegt hat, löscht es
+  {% if keep_days %}nach {{ keep_days }} Tagen, bei mehr als {{ keep }} pro VM die ältesten schon früher{% else %}bei mehr als {{ keep }} pro VM, die ältesten zuerst{% endif %}. Von Hand angelegte Snapshots werden nie automatisch gelöscht.</p>
+{% if pending %}
+<div data-live="/live/snapshots" data-interval="3000" data-state="{{ pending_state }}">{% include "_snapshots_live.html" %}</div>
+<script src="/static/live.js" defer></script>
+{% endif %}
+{% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+{% for e in entries %}
+<section class="card">
+  <h2><a href="/systems/{{ e.system.id }}">{{ e.system.name }}</a>
+    <span class="muted small">VM {{ e.system.proxmox_vmid }}{% if e.vm_name %} „{{ e.vm_name }}“{% endif %}{% if e.node %} auf {{ e.node }}{% endif %}</span></h2>
+  {% if e.error %}<p class="state err">{{ e.error }}</p>
+  {% elif not e.snapshots %}<p class="muted">Keine Snapshots vorhanden.</p>
+  {% else %}
+  <table class="tbl">
+    <thead><tr><th>Angelegt</th><th>Name</th><th>Herkunft</th><th>Beschreibung</th><th></th></tr></thead>
+    <tbody>
+    {% for sn in e.snapshots %}
+      {% set key = (e.system.proxmox_vmid, sn.name) %}
+      <tr>
+        <td class="nowrap">{{ sn.created|dt }}</td>
+        <td class="mono">{{ sn.name }}{% if sn.vmstate %} <span class="badge">mit RAM</span>{% endif %}</td>
+        <td>{% if sn.portal %}{% if runs.get(key) %}<a href="/patch-runs/{{ runs[key] }}">Patchlauf {{ runs[key] }}</a>{% else %}Portal{% endif %}{% else %}<span class="badge">von Hand</span>{% endif %}</td>
+        <td class="small">{{ sn.description or '–' }}</td>
+        <td>
+        {% if key in pending %}<span class="run-laeuft">wird gelöscht …</span>
+        {% else %}
+          {% if key in failed %}<div class="state err small">Löschen fehlgeschlagen: {{ (failed[key].output or 'Worker wurde unterbrochen').split('\n')[0] }}</div>{% endif %}
+          {% if user.is_owner %}
+          <details>
+            <summary>Löschen …</summary>
+            <form method="post" action="/systems/{{ e.system.id }}/snapshots/delete" class="form">
+              {{ csrf_field(csrf) }}
+              <input type="hidden" name="name" value="{{ sn.name }}">
+              {% if only %}<input type="hidden" name="only" value="1">{% endif %}
+              <label class="check"><input type="checkbox" name="confirm" required> Endgültig löschen. Auf diesen Stand kann die VM danach nicht mehr zurückgesetzt werden.</label>
+              <button class="btn danger">Snapshot löschen</button>
+            </form>
+          </details>
+          {% endif %}
+        {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% else %}
+{% if not error %}<section class="card"><p class="muted">Kein System mit Proxmox-VMID. Die VMID steht im System unter „Bearbeiten“.</p></section>{% endif %}
+{% endfor %}
+<p class="muted small">Die Größe eines Snapshots liefert die Proxmox-API nicht. Die Abfrage direkt auf dem Proxmox-Host steht in docs/INSTALLATION.md, Abschnitt 7b.</p>
+{% endblock %}

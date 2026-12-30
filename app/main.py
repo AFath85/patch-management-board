@@ -32,7 +32,7 @@ from .models import (OS_FAMILIES, PATCH_CLASSES, PATCH_HOOKS, PATCH_SCOPES, PRIO
                      REBOOT_POLICIES, WEEKDAYS, AuditEvent, ChangeFreeze, Credential, DailyStat, Finding, Job,
                      MaintenanceWindow, PatchHistoryEntry, PendingUpdate, ScanRun, System, User, Vulnerability)
 from .models import GROUP_POLICY_FIELDS, PATCH_RUN_STATES, PatchRun, SystemGroup, apply_group_policy
-from .patching import service as patching
+from .patching import proxmox, service as patching, snapshots
 from .patching.executor import PatchError
 from .scanner.history import fixed_cves
 from .priority import rank
@@ -1163,6 +1163,54 @@ def system_patch(system_id: int, request: Request, reason: str = Form(""), confi
         raise HTTPException(400, str(exc))
     flash(request, f"Patchlauf {run.id} eingeplant. Er startet in wenigen Sekunden.")
     return redirect(f"/patch-runs/{run.id}")
+
+
+# ---------------- Snapshots ----------------
+
+def _pending_state(pending: dict) -> str:
+    return ",".join(str(j.id) for j in sorted(pending.values(), key=lambda j: j.id)) or "keine"
+
+
+@app.get("/snapshots")
+def snapshot_list(request: Request, system: int | None = None, user: CurrentUser = Depends(require_reader),
+                  db: Session = Depends(get_db)):
+    only = _get_system(db, system) if system is not None else None
+    entries, error = [], ""
+    if not proxmox.configured():
+        error = "Die Proxmox-API ist nicht konfiguriert. Anleitung: docs/INSTALLATION.md, Abschnitt 7b."
+    else:
+        try:
+            entries = snapshots.overview(db, system)
+        except proxmox.ProxmoxError as exc:
+            error = str(exc)
+    pending, failed = snapshots.recent_jobs(db)
+    runs = {(vmid, name): rid for rid, vmid, name in db.execute(
+        select(PatchRun.id, PatchRun.snapshot_vmid, PatchRun.snapshot_name).where(PatchRun.snapshot_name != ""))}
+    return render(request, "snapshots.html", user, entries=entries, error=error, only=only, pending=pending,
+                  failed=failed, pending_state=_pending_state(pending), runs=runs, keep=settings.snapshot_keep_count,
+                  keep_days=settings.snapshot_keep_days)
+
+
+@app.get("/live/snapshots")
+def live_snapshots(request: Request, _: CurrentUser = Depends(require_reader_passive), db: Session = Depends(get_db)):
+    pending, _failed = snapshots.recent_jobs(db)
+    return templates.TemplateResponse(request, "_snapshots_live.html", {"pending": pending},
+                                      headers={"X-Live-State": _pending_state(pending)})
+
+
+@app.post("/systems/{system_id}/snapshots/delete")
+def snapshot_delete(system_id: int, request: Request, name: str = Form(...), confirm: str = Form(""),
+                    only: str = Form(""), user: CurrentUser = Depends(require_owner), db: Session = Depends(get_db),
+                    _=Depends(verify_csrf)):
+    s = _get_system(db, system_id)
+    if confirm != "on":
+        raise HTTPException(400, "Bitte bestätigen, dass der Snapshot gelöscht werden darf.")
+    try:
+        snapshots.queue_delete(db, s, name, user.upn or user.name, actor_kwargs(user, request))
+    except PatchError as exc:
+        raise HTTPException(400, str(exc))
+    flash(request, f"Snapshot {name} von {s.name} wird gelöscht.")
+    return redirect(f"/snapshots?system={s.id}" if only else "/snapshots")
 
 
 @app.get("/patch-runs")

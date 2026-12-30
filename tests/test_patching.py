@@ -174,32 +174,58 @@ class FakePx:
         self.snaps[name] = True
         return "pve1"
 
-    def list_snapshots(self, node, vmid):
-        return list(self.snaps)
+    def find_node(self, vmid):
+        return "pve1"
 
-    def delete_snapshot(self, node, vmid, name):
+    def snapshots(self, node, vmid):
+        return [{"name": n} for n in self.snaps]
+
+    def delete_snapshot(self, node, vmid, name, manual=False):
+        assert manual or proxmox.is_portal_snapshot(name)
+        del self.snaps[name]
         self.deleted.append(name)
 
     def close(self):
         pass
 
 
-def test_snapshot_and_cleanup(db, monkeypatch):
+def test_snapshot_keeps_last_two(db, monkeypatch):
     monkeypatch.setattr(settings, "proxmox_url", "https://pve:8006")
     monkeypatch.setattr(settings, "proxmox_token_id", "root@pam!pp")
     monkeypatch.setattr(settings, "proxmox_token_secret", "x")
     s = _system(db, snapshot_before=True, proxmox_vmid=105)
     px = FakePx()
-    run = service.queue_manual(db, s, "anna", "Test")
-    run = service.execute_run(db, run, executor=lambda *a: ExecResult(ok=True, log="", stats={}),
-                              host_key_fn=lambda *a: "x", proxmox_factory=lambda: px, scan_fn=lambda: None,
-                              mail_fn=lambda *a: None)
+    px.snaps["vor-umbau"] = True  # von Hand angelegt
+
+    def patch(ok=True):
+        run = service.queue_manual(db, s, "anna", "Test")
+        return service.execute_run(db, run, executor=lambda *a: ExecResult(ok=ok, log="", stats={}),
+                                   host_key_fn=lambda *a: "x", proxmox_factory=lambda: px, scan_fn=lambda: None,
+                                   mail_fn=lambda *a: None)
+    run = patch()
     assert run.status == "ok" and px.created[0][0] == 105 and run.snapshot_node == "pve1"
     assert proxmox.is_portal_snapshot(run.snapshot_name)
-    assert service.cleanup_snapshots(db, datetime.now(timezone.utc), proxmox_factory=lambda: px) == []
-    later = datetime.now(timezone.utc) + timedelta(days=settings.snapshot_keep_days + 1)
-    assert service.cleanup_snapshots(db, later, proxmox_factory=lambda: px) == [run.snapshot_name]
+    second = patch(ok=False)
+    assert px.deleted == []
+    third = patch()
     assert px.deleted == [run.snapshot_name] and run.snapshot_deleted_at is not None
+    assert list(px.snaps) == ["vor-umbau", second.snapshot_name, third.snapshot_name]
+    assert "Ältere Snapshots gelöscht" in third.log
+    ev = db.query(AuditEvent).filter_by(action="snapshot.delete").one()
+    assert run.snapshot_name in ev.details
+
+
+def test_prune_failure_does_not_fail_run(db, monkeypatch):
+    for k in ("proxmox_url", "proxmox_token_id", "proxmox_token_secret"):
+        monkeypatch.setattr(settings, k, "x")
+    s = _system(db, snapshot_before=True, proxmox_vmid=105)
+    px = FakePx()
+    px.find_node = lambda vmid: (_ for _ in ()).throw(proxmox.ProxmoxError("weg"))
+    run = service.execute_run(db, service.queue_manual(db, s, "anna", "Test"),
+                              executor=lambda *a: ExecResult(ok=True, log="", stats={}), host_key_fn=lambda *a: "x",
+                              proxmox_factory=lambda: px, scan_fn=_fake_scan(db, s, []), mail_fn=lambda *a: None)
+    assert run.packages_changed == 1
+    assert run.status == "ok" and "konnten nicht gelöscht werden" in run.log
 
 
 def test_proxmox_client_with_mock_transport(monkeypatch):

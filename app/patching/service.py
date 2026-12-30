@@ -13,7 +13,7 @@ from .. import audit
 from ..config import settings
 from ..maintenance import occurrences
 from ..models import ChangeFreeze, PatchHistoryEntry, PatchRun, PendingUpdate, System, SystemGroup
-from . import proxmox
+from . import proxmox, snapshots
 from .progress import RunProgress
 from .secrets import unseal_vm_password
 from .executor import ExecResult, PatchError, pinned_known_hosts, run_playbook
@@ -356,6 +356,23 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
             log.exception("Nachscan nach Patchlauf %s fehlgeschlagen", run.id)
             note(f"Nachscan fehlgeschlagen: {exc}")
 
+    if run.snapshot_name:
+        # Erst jetzt, damit das Löschen den Patchlauf weder verzögert noch gefährdet
+        db.commit()  # Zuordnung der Paketänderungen sichern, falls das Aufräumen zurückgerollt wird
+        progress.step("Ältere Snapshots aufräumen")
+        try:
+            px = (proxmox_factory or proxmox.Proxmox)()
+            try:
+                old = snapshots.prune_vm(db, px, run.snapshot_vmid, s)
+            finally:
+                px.close()
+            if old:
+                note(f"Ältere Snapshots gelöscht: {', '.join(old)}.")
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Snapshots nach Patchlauf %s nicht aufgeräumt", run.id)
+            db.rollback()
+            note(f"Ältere Snapshots konnten nicht gelöscht werden, nächster Versuch morgen früh: {exc}")
+
     _finish(db, run, status, summary, lines)
     audit.log_event(db, "patch.finish", system=s, details={
         "lauf": run.id, "status": run.status, "pakete": run.packages_changed, "neustart": run.rebooted,
@@ -391,31 +408,3 @@ def recover_stale(db: Session) -> int:
         n += 1
     db.commit()
     return n
-
-
-def cleanup_snapshots(db: Session, at: datetime | None = None, proxmox_factory=None) -> list[str]:
-    """Löscht vom Portal angelegte Snapshots erfolgreicher Läufe nach SNAPSHOT_KEEP_DAYS Tagen."""
-    at = at or now()
-    cutoff = at - timedelta(days=settings.snapshot_keep_days)
-    runs = list(db.execute(select(PatchRun).where(
-        PatchRun.snapshot_name != "", PatchRun.snapshot_deleted_at.is_(None), PatchRun.status == "ok",
-        PatchRun.finished_at < cutoff)).scalars())
-    if not runs:
-        return []
-    px = (proxmox_factory or proxmox.Proxmox)()
-    done = []
-    try:
-        for run in runs:
-            try:
-                if run.snapshot_name in px.list_snapshots(run.snapshot_node, run.snapshot_vmid):
-                    px.delete_snapshot(run.snapshot_node, run.snapshot_vmid, run.snapshot_name)
-                run.snapshot_deleted_at = at
-                audit.log_event(db, "snapshot.delete", system=run.system, commit=False, details={
-                    "lauf": run.id, "snapshot": run.snapshot_name, "vmid": run.snapshot_vmid})
-                done.append(run.snapshot_name)
-            except Exception:  # noqa: BLE001
-                log.exception("Snapshot %s konnte nicht gelöscht werden", run.snapshot_name)
-        db.commit()
-    finally:
-        px.close()
-    return done

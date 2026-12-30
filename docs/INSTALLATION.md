@@ -412,10 +412,24 @@ pveum user token add patchportal@pve portal --privsep 0     # Ausgabe: Token-ID 
 In `.env`: `PROXMOX_URL=https://<proxmox-ip>:8006`, `PROXMOX_TOKEN_ID=patchportal@pve!portal`,
 `PROXMOX_TOKEN_SECRET=<secret>`. Bei selbstsigniertem Zertifikat entweder die CA des Hosts
 (`/etc/pve/pve-root-ca.pem`) nach `/opt/patchportal/certs/` kopieren und `PROXMOX_CA_FILE=/certs/pve-root-ca.pem`
-setzen (der Ordner ist im `worker` eingebunden) oder notfalls `PROXMOX_VERIFY_TLS=false`. Bei `PROXMOX_URL` den Namen
+setzen (der Ordner ist in `portal` und `worker` eingebunden) oder notfalls `PROXMOX_VERIFY_TLS=false`. Bei `PROXMOX_URL` den Namen
 oder die IP verwenden, auf die das Zertifikat des Proxmox-Knotens ausgestellt ist. Im System die Proxmox-VMID
-eintragen und „Snapshot vor dem Patchen“ anhaken. Snapshots heißen `patchportal-<Lauf>-<Zeit>` und werden nach
-`SNAPSHOT_KEEP_DAYS` Tagen gelöscht, wenn der Lauf erfolgreich war. Andere Snapshots fasst das Portal nie an.
+eintragen und „Snapshot vor dem Patchen“ anhaken. Snapshots heißen `patchportal-<Lauf>-<Zeit>`.
+
+**Aufbewahrung:** Vom Portal angelegte Snapshots werden nach `SNAPSHOT_KEEP_DAYS` Tagen (Standard 7, `0` = keine
+Altersgrenze) gelöscht, auch der letzte einer VM und unabhängig vom Ergebnis des Laufs. Gibt es mehr als
+`SNAPSHOT_KEEP_COUNT` (Standard 2) pro VM, fallen die ältesten schon früher weg. Aufgeräumt wird täglich um 06:30 Uhr und
+am Ende jedes Patchlaufs. Von Hand angelegte Snapshots zählen nicht mit und werden nie automatisch gelöscht.
+
+**Ansehen und löschen:** Der Menüpunkt *Snapshots* zeigt alle Snapshots der Systeme mit VMID, auch von Hand angelegte.
+Owner können sie dort einzeln löschen. Während eines Patchlaufs auf der VM ist das Löschen gesperrt.
+
+**Größe:** Die Proxmox-API liefert keine Snapshot-Größe. Auf dem Proxmox-Host als root, je nach Speicher:
+
+```bash
+zfs list -t snapshot -o name,used,creation | grep vm-105     # ZFS: nur von diesem Snapshot belegter Platz
+lvs -o lv_name,origin,lv_size,data_percent | grep vm-105      # LVM-Thin: belegter Anteil inkl. gemeinsam genutzter Daten
+```
 
 ## 8. Erste Schritte im Portal
 
