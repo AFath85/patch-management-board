@@ -396,7 +396,8 @@ class Job(Base):
     """Auftragswarteschlange für den Worker. Basis für spätere One-Click-Patches."""
     __tablename__ = "jobs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    kind: Mapped[str] = mapped_column(String(40))  # scan_all | scan_system | send_report | kev_check
+    kind: Mapped[str] = mapped_column(String(40))  # scan_all | scan_system | send_report | kev_check | snapshot_delete
+    params: Mapped[str] = mapped_column(Text, default="", server_default="")  # JSON, je nach kind
     system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id", ondelete="SET NULL"), nullable=True)
     requested_by: Mapped[str] = mapped_column(String(255), default="")
     status: Mapped[str] = mapped_column(String(20), default="wartend")  # wartend | laeuft | fertig | fehler

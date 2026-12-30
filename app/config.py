@@ -81,7 +81,7 @@ class Settings:
     proxmox_token_secret: str = field(default_factory=lambda: os.environ.get("PROXMOX_TOKEN_SECRET", ""))
     proxmox_verify_tls: bool = field(default_factory=lambda: _bool("PROXMOX_VERIFY_TLS", True))
     proxmox_ca_file: str = field(default_factory=lambda: os.environ.get("PROXMOX_CA_FILE", ""))
-    snapshot_keep_days: int = field(default_factory=lambda: _int("SNAPSHOT_KEEP_DAYS", 7))
+    snapshot_keep_count: int = field(default_factory=lambda: max(1, _int("SNAPSHOT_KEEP_COUNT", 2)))
 
     # Fristen in Stunden je Priorität (Annahme, an Patch-Richtlinie anpassen)
     due_hours_critical: int = field(default_factory=lambda: _int("DUE_HOURS_CRITICAL", 72))

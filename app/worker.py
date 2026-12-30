@@ -19,7 +19,7 @@ from .config import settings
 from .db import SessionLocal
 from .mailer import build_daily_report, build_kev_alert, send_mail
 from .models import Finding, Job, System, Vulnerability
-from .patching import service as patching
+from .patching import service as patching, snapshots
 from .scanner.enrich import apply_kev, fetch_kev, http_client
 from .scanner.runner import reprioritize, run_scan
 
@@ -94,6 +94,8 @@ def process_jobs() -> None:
                 audit.log_event(db, "mail.report", actor=job.requested_by, commit=False,
                                 details={"betreff": subject, "manuell": True})
                 job.output = f"Gesendet: {subject}"
+            elif job.kind == snapshots.JOB_KIND:
+                job.output = snapshots.run_delete_job(db, job)
             else:
                 raise ValueError(f"Unbekannter Auftrag {job.kind}")
             job.status = "fertig"
@@ -138,7 +140,7 @@ def snapshot_cleanup() -> str:
         return "Snapshot-Aufräumen übersprungen (Proxmox nicht konfiguriert)"
     db = SessionLocal()
     try:
-        return f"Snapshots gelöscht: {', '.join(patching.cleanup_snapshots(db)) or 'keine'}"
+        return f"Snapshots gelöscht: {', '.join(snapshots.cleanup(db)) or 'keine'}"
     finally:
         db.close()
 
