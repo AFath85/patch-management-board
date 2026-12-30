@@ -25,6 +25,8 @@
     pp_vm_password: ""
     pp_fw_failsafe_seconds: 7200
     pp_suspend_budget_seconds: 2700
+    # Quellen der Distribution: sind sie nicht erreichbar, wird abgebrochen (Fremdquellen nur Warnung)
+    pp_distro_source_pattern: '(ubuntu\.com|debian\.org|ubuntu\.org)/'
     pp_suspend_vm_timeout: 600
     pp_fw_rule: "-m comment --comment patchportal -j ACCEPT"
     pp_rdp_rule: "-p tcp --dport 3389 -m conntrack --ctstate NEW -m comment --comment patchportal-rdp -j REJECT"
@@ -154,11 +156,40 @@
           when: "'vmware_suspend' in pp_hooks and (pp_vms_left.stdout | int) > 0"
 
         # ---------- Debian / Ubuntu ----------
+        # apt-get update statt apt-Modul: Das Modul bricht ab, sobald eine einzige Paketquelle (z. B. eine
+        # Fremdquelle) nicht erreichbar ist. Hier wird nur abgebrochen, wenn gar keine Quelle antwortet;
+        # einzelne defekte Quellen werden gemeldet (Lauf endet mit Warnung).
         - name: Paketlisten aktualisieren (apt)
-          ansible.builtin.apt:
-            update_cache: true
-            lock_timeout: 600
+          ansible.builtin.command: apt-get update -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3
+          environment:
+            LC_ALL: C
+          register: pp_apt_update
+          changed_when: false
+          failed_when: false
           when: pp_pm == "apt"
+
+        - name: Fehler einzelner Paketquellen festhalten
+          ansible.builtin.set_fact:
+            pp_source_errors: >-
+              {{ ((pp_apt_update.stdout_lines | default([])) + (pp_apt_update.stderr_lines | default([])))
+                 | select('match', '^(Err:|W: |E: )') | reject('match', '^W: (Target |Skipping acquire)')
+                 | map('truncate', 300) | list }}
+          when: pp_pm == "apt"
+
+        - name: Nicht erreichbare Paketquellen der Distribution
+          ansible.builtin.set_fact:
+            pp_distro_errors: "{{ pp_source_errors | select('match', '^Err:') | select('search', pp_distro_source_pattern) | list }}"
+          when: pp_pm == "apt"
+
+        - name: Abbruch, wenn die Quellen der Distribution nicht erreichbar sind
+          ansible.builtin.fail:
+            msg: >-
+              Paketquellen der Distribution nicht erreichbar, nichts installiert (Firewall/DNS/Proxy prüfen):
+              {{ (pp_distro_errors + (pp_source_errors | select('match', '^W: Failed') | select('search', pp_distro_source_pattern) | list))[:6] | join(' | ') }}
+              {{ '' if (pp_apt_update.stdout_lines | select('match', '^(Hit|Get):') | list) else ' Keine einzige Paketquelle hat geantwortet.' }}
+          when: >-
+            pp_pm == "apt" and ((pp_distro_errors | length) > 0
+            or (pp_apt_update.stdout_lines | select('match', '^(Hit|Get):') | list | length) == 0)
 
         - name: Alle Updates einspielen (apt)
           ansible.builtin.apt:
@@ -266,6 +297,7 @@
               pp_reboot_needed: "{{ pp_reboot_needed | default(false) | bool }}"
               pp_rebooted: "{{ pp_reboot is defined and (pp_reboot.rebooted | default(false)) }}"
               pp_new_failed_units: "{{ (pp_failed_after.stdout_lines | default([])) | difference(pp_failed_before.stdout_lines | default([])) }}"
+              pp_source_errors: "{{ pp_source_errors | default([]) }}"
               pp_free_mb: "{{ pp_free.stdout | default(0) | int }}"
               pp_vms_suspended: "{{ (pp_suspend_lines | default([])) | select('match', '^SUSPENDIERT') | map('regex_replace', '^SUSPENDIERT: ', '') | list }}"
               pp_vm_modules_rebuilt: "{{ pp_modconfig is defined and pp_modconfig is not skipped and pp_modconfig is succeeded }}"
