@@ -18,6 +18,7 @@
     <a href="/patch-runs" class="{{ 'active' if request.url.path.startswith('/patch-runs') }}">Patchläufe</a>
     <a href="/snapshots" class="{{ 'active' if request.url.path.startswith('/snapshots') }}">Snapshots</a>
     <a href="/maintenance" class="{{ 'active' if request.url.path.startswith('/maintenance') }}">Wartung</a>
+    {% if user.is_owner %}<a href="/ansible" class="{{ 'active' if request.url.path.startswith('/ansible') }}">Ansible</a>{% endif %}
     <a href="/scans" class="{{ 'active' if request.url.path.startswith('/scans') }}">Scans</a>
     <a href="/audit" class="{{ 'active' if request.url.path.startswith('/audit') }}">Audit-Log</a>
   </nav>

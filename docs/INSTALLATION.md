@@ -159,7 +159,7 @@ Im [Microsoft Entra Admin Center](https://entra.microsoft.com):
 |---|---|---|
 | Patchportal Leser | `Portal.Reader` | Dashboard, Findings und Audit-Log lesen |
 | Patchportal Admin | `Portal.Admin` | zusätzlich eigene Zugangsdaten, Verbinden, Scan anstoßen, Vermerke |
-| Patchportal Owner | `Portal.Owner` | zusätzlich Systeme anlegen, ändern, löschen |
+| Patchportal Owner | `Portal.Owner` | zusätzlich Systeme anlegen, ändern, löschen, patchen, Ansible-Konfiguration ansehen und ändern |
 
 Die **Values** müssen exakt so lauten, das Portal prüft sie.
 
@@ -405,6 +405,21 @@ Voraussetzungen auf dem Host:
   Hosts (`ANSIBLE_NO_TARGET_SYSLOG`). Hinweis: `vmrun` nimmt das Passwort nur als Argument an, es steht
   also für die Dauer des Suspend-Befehls einer verschlüsselten VM in der Prozessliste des Hosts. Wer das vor anderen RDP-Nutzern verbergen will,
   hängt `/proc` mit `hidepid=2` ein.
+
+**Ansible-Konfiguration im Portal ändern:** Unter *Ansible* (nur Owner) lassen sich das Playbook und die Einstellungen der
+Patchläufe ansehen und ändern.
+
+- Die Einstellungen (freier Speicher, Zeitlimits, Paketquellen der Distribution) haben Vorrang vor den gleichnamigen Werten
+  in der `.env`. Leere Felder folgen weiter der `.env`. Sie gelten ab dem nächsten Lauf, auch für die Automatik.
+- Ein geändertes Playbook gilt sofort für von Hand gestartete Läufe. Automatische Läufe nutzen es erst, wenn ein von Hand
+  gestarteter Lauf damit erfolgreich war (auch mit Warnungen), bis dahin die letzte erprobte Fassung.
+- Vor dem Speichern prüft das Portal YAML, Jinja-Ausdrücke und Ansible-Syntax. Inhaltliche Fehler zeigt erst ein Lauf.
+- Schritte dürfen nur auf dem Zielsystem laufen (kein `delegate_to`, `lookup`, `template` usw.), weil im Worker der
+  Patch-Schlüssel und der `CREDENTIAL_MASTER_KEY` liegen. Die Prüfung schützt vor Versehen, nicht vor einem böswilligen
+  Owner. Die Rolle *Owner* deshalb nur wenigen Personen geben.
+- Eigene Fassungen liegen in der Datenbank und überstehen Portal-Updates. Ändert ein Update das ausgelieferte Playbook,
+  weist die Seite darauf hin; die Änderungen müssen dann von Hand übernommen werden.
+- Keine Passwörter ins Playbook schreiben: Alle Versionen bleiben lesbar gespeichert.
 
 **Proxmox-Snapshots (optional):** Auf dem Proxmox-Host einen eigenen Benutzer mit API-Token und minimalen Rechten anlegen:
 

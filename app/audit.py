@@ -43,6 +43,7 @@ ACTION_LABELS = {
     "patch.finish": "Patchlauf beendet",
     "patch.cancel": "Patchlauf abgebrochen",
     "patch.announce": "Wartung angekündigt",
+    "ansible.update": "Ansible-Konfiguration geändert",
     "snapshot.create": "Snapshot angelegt",
     "snapshot.delete": "Snapshot gelöscht",
 }

@@ -13,7 +13,7 @@ from .. import audit
 from ..config import settings
 from ..maintenance import occurrences
 from ..models import ChangeFreeze, PatchHistoryEntry, PatchRun, PendingUpdate, System, SystemGroup
-from . import proxmox, snapshots
+from . import ansible_config, proxmox, snapshots
 from .progress import RunProgress
 from .secrets import unseal_vm_password
 from .executor import ExecResult, PatchError, pinned_known_hosts, run_playbook
@@ -273,12 +273,21 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
 
         sec_pkgs = sorted({u.package for u in relevant_updates(db, s, "sicherheit")}) if run.scope == "sicherheit" else []
         hooks = [h for h in hooks_of(s) if h in PLAYBOOK_HOOKS]
+        cfg = ansible_config.effective(db, run.trigger)
+        run.playbook_sha256, run.config_version_id = cfg.sha256, cfg.version.id if cfg.version else None
+        db.commit()
+        source = f"Version {cfg.version.id}" if cfg.version and cfg.version.playbook else "ausgelieferte Fassung"
+        note(f"Playbook: {source} (SHA-256 {cfg.sha256[:12]}).")
+        newest = ansible_config.latest(db)
+        if newest and newest.playbook_sha256 != cfg.sha256 and newest.playbook:
+            note(f"Hinweis: Das Playbook aus Version {newest.id} ist noch nicht erprobt. Automatische Läufe nutzen es erst, "
+                 "wenn ein von Hand gestarteter Lauf damit erfolgreich war.")
         extravars = {"pp_scope": run.scope, "pp_reboot_policy": run.reboot_policy,
-                     "pp_security_packages": sec_pkgs, "pp_min_free_mb": settings.patch_min_free_mb,
-                     "pp_hooks": hooks, "pp_fw_failsafe_seconds": settings.patch_timeout_seconds + 600,
-                     "pp_suspend_budget_seconds": settings.patch_vm_suspend_budget_seconds,
-                     "pp_suspend_vm_timeout": settings.patch_vm_suspend_timeout_seconds,
-                     "pp_distro_source_pattern": settings.patch_distro_source_pattern}
+                     "pp_security_packages": sec_pkgs, "pp_min_free_mb": cfg.values["min_free_mb"],
+                     "pp_hooks": hooks, "pp_fw_failsafe_seconds": cfg.values["timeout_seconds"] + 600,
+                     "pp_suspend_budget_seconds": cfg.values["suspend_budget_seconds"],
+                     "pp_suspend_vm_timeout": cfg.values["suspend_vm_timeout"],
+                     "pp_distro_source_pattern": cfg.values["distro_source_pattern"]}
         if "vmware_suspend" in hooks:
             # Klartext nur hier im Speicher und als no_log-Variable im Playbook; nie im Protokoll
             extravars["pp_vm_password"] = unseal_vm_password(s.id, s.vm_password_sealed)
@@ -290,7 +299,8 @@ def execute_run(db: Session, run: PatchRun, executor=None, host_key_fn=None, pro
         note("Starte Ansible …", step="Ansible starten")
         ansible_started = True
         res: ExecResult = (executor(s.address, s.ssh_port, known_hosts, extravars) if executor else
-                           run_playbook(s.address, s.ssh_port, known_hosts, extravars, on_event=progress.on_event))
+                           run_playbook(s.address, s.ssh_port, known_hosts, extravars, on_event=progress.on_event,
+                                        playbook=cfg.playbook, timeout=cfg.values["timeout_seconds"]))
         progress.live = []
         lines.append(res.log)
         st = res.stats or {}

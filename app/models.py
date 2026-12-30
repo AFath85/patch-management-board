@@ -270,9 +270,25 @@ class PatchRun(Base):
     summary: Mapped[str] = mapped_column(Text, default="")
     log: Mapped[str] = mapped_column(Text, default="")
     log_sha256: Mapped[str] = mapped_column(String(64), default="")
+    # Verwendetes Playbook. Ohne Fremdschlüssel, Versionen werden nie gelöscht. None = ausgeliefertes, nie geändert
+    playbook_sha256: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    config_version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     system = relationship("System")
     group = relationship("SystemGroup")
+
+
+class AnsibleConfigVersion(Base):
+    """Version der im Portal bearbeiteten Ansible-Konfiguration (app/patching/ansible_config.py). Nur anfügen."""
+    __tablename__ = "ansible_config_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(255), default="")
+    comment: Mapped[str] = mapped_column(String(500), default="")
+    playbook: Mapped[str] = mapped_column(Text, default="")  # leer = mit dem Portal ausgeliefertes Playbook
+    playbook_sha256: Mapped[str] = mapped_column(String(64), default="")
+    base_sha256: Mapped[str] = mapped_column(String(64), default="")  # ausgeliefertes Playbook, auf dem es beruht
+    settings: Mapped[str] = mapped_column(Text, default="{}")  # JSON, nur Abweichungen vom Standard
 
 
 class Credential(Base):

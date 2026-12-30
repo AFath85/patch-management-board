@@ -38,4 +38,14 @@
 {% else %}<span class="muted">Wartet, startet automatisch, sobald kein anderer Lauf mehr aktiv ist.</span>{% endif %}
 {%- endmacro %}
 
+{% macro code(text) -%}
+<pre class="code" tabindex="0">{% for ln in text.splitlines() %}<span class="ln">{{ ln }}
+</span>{% endfor %}</pre>
+{%- endmacro %}
+
+{% macro difftable(lines) -%}
+<pre class="code diff" tabindex="0">{% for kind, ln in lines %}<span class="d-{{ kind }}">{{ ln }}
+</span>{% endfor %}</pre>
+{%- endmacro %}
+
 {% macro csrf_field(csrf) -%}<input type="hidden" name="csrf_token" value="{{ csrf }}">{%- endmacro %}

@@ -26,6 +26,7 @@
     <dt>Zeit</dt><dd>eingeplant {{ run.created_at|dt }} · gestartet {{ run.started_at|dt }} · beendet {{ run.finished_at|dt }}</dd>
     <dt>Snapshot</dt><dd>{% if run.snapshot_name %}{{ run.snapshot_name }} (VM {{ run.snapshot_vmid }}, Knoten {{ run.snapshot_node }}){% if run.snapshot_deleted_at %} · gelöscht {{ run.snapshot_deleted_at|dt }}{% endif %}{% else %}–{% endif %}</dd>
     <dt>Neustart</dt><dd>{{ 'durchgeführt' if run.rebooted else ('ausstehend' if run.reboot_pending else ('steht noch nicht fest' if active else ('nicht durchgeführt' if run.status in ('fehler', 'abgebrochen') else 'nicht nötig'))) }}</dd>
+    {% if run.playbook_sha256 %}<dt>Playbook</dt><dd>{% if run.config_version_id %}{% if user.is_owner %}<a href="/ansible/versions/{{ run.config_version_id }}">Version {{ run.config_version_id }}</a>{% else %}Version {{ run.config_version_id }}{% endif %}{% else %}ausgelieferte Fassung{% endif %} <span class="mono small muted" title="SHA-256 {{ run.playbook_sha256 }}">{{ run.playbook_sha256[:12] }}</span></dd>{% endif %}
     <dt>Prüfsumme Protokoll</dt><dd class="mono small breakall">{{ run.log_sha256 or ('folgt nach Abschluss' if active else '–') }}</dd>
   </dl>
 </section>
