@@ -1,4 +1,4 @@
-"""Snapshots im Portal: Übersicht pro VM, Löschen auf Wunsch und Aufbewahrung der letzten N Portal-Snapshots."""
+"""Snapshots im Portal: Übersicht pro VM, Löschen auf Wunsch und Aufbewahrung der Portal-Snapshots (Alter und Anzahl)."""
 from __future__ import annotations
 
 import json
@@ -132,14 +132,20 @@ def run_delete_job(db: Session, job: Job, proxmox_factory=None) -> str:
 
 
 def prune_vm(db: Session, px, vmid: int, system: System | None = None) -> list[str]:
-    """Behält die letzten SNAPSHOT_KEEP_COUNT Portal-Snapshots der VM und löscht ältere.
+    """Löscht Portal-Snapshots der VM, die älter als SNAPSHOT_KEEP_DAYS sind oder über SNAPSHOT_KEEP_COUNT hinausgehen.
+
+    Das Ergebnis des Patchlaufs spielt keine Rolle. Nach Ablauf der Tage fällt auch der letzte Snapshot weg.
 
     Maßgeblich ist die Liste in Proxmox, nicht die Datenbank. Snapshots, die nicht vom Portal stammen, zählen nicht
     mit und werden nie automatisch gelöscht.
     """
     node = px.find_node(vmid)
     snaps = px.snapshots(node, vmid)
-    portal = [s["name"] for s in snaps if proxmox.is_portal_snapshot(s["name"])]
+    portal = [s for s in snaps if proxmox.is_portal_snapshot(s["name"])]
+    surplus = {s["name"] for s in portal[:-settings.snapshot_keep_count]}
+    cutoff = _now() - timedelta(days=settings.snapshot_keep_days)
+    expired = {s["name"] for s in portal
+               if settings.snapshot_keep_days and s.get("created") and s["created"] < cutoff}
     # In Proxmox von Hand entfernte Snapshots auch im Patchlauf als gelöscht führen
     present = {s["name"] for s in snaps}
     for run in db.execute(select(PatchRun).where(PatchRun.snapshot_vmid == vmid, PatchRun.snapshot_name != "",
@@ -148,11 +154,13 @@ def prune_vm(db: Session, px, vmid: int, system: System | None = None) -> list[s
             run.snapshot_deleted_at = _now()
     done = []
     try:
-        for name in portal[:-max(1, settings.snapshot_keep_count)]:
+        for name in [s["name"] for s in portal if s["name"] in surplus | expired]:
             px.delete_snapshot(node, vmid, name)
             run = _mark_deleted(db, vmid, name, _now())
             audit.log_event(db, "snapshot.delete", system=run.system if run else system, commit=False, details={
-                "snapshot": name, "vmid": vmid, "ausloeser": f"Aufbewahrung: letzte {settings.snapshot_keep_count}",
+                "snapshot": name, "vmid": vmid, "ausloeser": (
+                    f"Aufbewahrung: älter als {settings.snapshot_keep_days} Tage" if name in expired
+                    else f"Aufbewahrung: höchstens {settings.snapshot_keep_count} pro VM"),
                 **({"lauf": run.id} if run else {})})
             done.append(name)
     finally:

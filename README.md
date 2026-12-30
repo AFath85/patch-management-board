@@ -34,7 +34,7 @@ Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur
   Umfang, Neustart, Freigabe und Ankündigung gelten dann für die ganze Gruppe, einzelne Systeme können abweichen.
   „Gruppe jetzt patchen“ plant für alle bereiten Mitglieder einen Lauf ein.
 - **Patchen per Ansible:** „Jetzt patchen“ (Owner, mit Begründung) und automatische Läufe für unkritische Systeme im
-  Wartungsfenster. Optional Proxmox-Snapshot vorher (die letzten zwei pro VM bleiben), Neustart je nach Einstellung,
+  Wartungsfenster. Optional Proxmox-Snapshot vorher (wird nach 7 Tagen gelöscht, höchstens zwei pro VM), Neustart je nach Einstellung,
   Prüfung auf neu ausgefallene Dienste, Nachscan, Ergebnis-Mail, Protokoll mit SHA-256-Prüfsumme unter *Patchläufe*.
   Ankündigungs-Mails an betroffene Nutzer vor dem Fenster.
 - **Snapshots:** Übersicht aller Proxmox-Snapshots der eingetragenen VMs, einzeln löschbar (Owner, mit Audit-Eintrag).

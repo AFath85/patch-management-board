@@ -6,8 +6,8 @@
   <h1>Snapshots{% if only %}: <a href="/systems/{{ only.id }}">{{ only.name }}</a>{% endif %}</h1>
   {% if only %}<a class="btn" href="/snapshots">Alle Systeme</a>{% endif %}
 </div>
-<p class="muted">Aktueller Stand aus Proxmox. Pro VM bleiben die letzten {{ keep }} Snapshots, die das Portal vor einem Patchlauf angelegt hat.
-  Ältere löscht das Portal nach dem nächsten Lauf von selbst. Von Hand angelegte Snapshots werden nie automatisch gelöscht.</p>
+<p class="muted">Aktueller Stand aus Proxmox. Snapshots, die das Portal vor einem Patchlauf angelegt hat, löscht es
+  {% if keep_days %}nach {{ keep_days }} Tagen, bei mehr als {{ keep }} pro VM die ältesten schon früher{% else %}bei mehr als {{ keep }} pro VM, die ältesten zuerst{% endif %}. Von Hand angelegte Snapshots werden nie automatisch gelöscht.</p>
 {% if pending %}
 <div data-live="/live/snapshots" data-interval="3000" data-state="{{ pending_state }}">{% include "_snapshots_live.html" %}</div>
 <script src="/static/live.js" defer></script>

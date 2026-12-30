@@ -416,10 +416,10 @@ setzen (der Ordner ist in `portal` und `worker` eingebunden) oder notfalls `PROX
 oder die IP verwenden, auf die das Zertifikat des Proxmox-Knotens ausgestellt ist. Im System die Proxmox-VMID
 eintragen und „Snapshot vor dem Patchen“ anhaken. Snapshots heißen `patchportal-<Lauf>-<Zeit>`.
 
-**Aufbewahrung:** Pro VM bleiben die letzten `SNAPSHOT_KEEP_COUNT` (Standard 2) vom Portal angelegten Snapshots, egal wie
-alt sie sind und ob der Lauf erfolgreich war. Ältere löscht das Portal am Ende des nächsten Patchlaufs, zusätzlich täglich
-um 06:30 Uhr. Die frühere Einstellung `SNAPSHOT_KEEP_DAYS` entfällt und kann aus der `.env` entfernt werden. Von Hand
-angelegte Snapshots zählen nicht mit und werden nie automatisch gelöscht.
+**Aufbewahrung:** Vom Portal angelegte Snapshots werden nach `SNAPSHOT_KEEP_DAYS` Tagen (Standard 7, `0` = keine
+Altersgrenze) gelöscht, auch der letzte einer VM und unabhängig vom Ergebnis des Laufs. Gibt es mehr als
+`SNAPSHOT_KEEP_COUNT` (Standard 2) pro VM, fallen die ältesten schon früher weg. Aufgeräumt wird täglich um 06:30 Uhr und
+am Ende jedes Patchlaufs. Von Hand angelegte Snapshots zählen nicht mit und werden nie automatisch gelöscht.
 
 **Ansehen und löschen:** Der Menüpunkt *Snapshots* zeigt alle Snapshots der Systeme mit VMID, auch von Hand angelegte.
 Owner können sie dort einzeln löschen. Während eines Patchlaufs auf der VM ist das Löschen gesperrt.

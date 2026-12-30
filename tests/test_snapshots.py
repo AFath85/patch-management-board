@@ -1,4 +1,5 @@
 import json
+import time
 
 import httpx
 import pytest
@@ -17,7 +18,9 @@ class Pve:
 
     def __init__(self):
         # absichtlich unsortiert, wie es die API liefern kann
-        self.snaps = {105: [(NEW, 300), ("vor-umbau", 50), (OLD, 100), (MID, 200)], 106: []}
+        now, day = int(time.time()), 86400
+        self.snaps = {105: [(NEW, now - day), ("vor-umbau", now - 90 * day), (OLD, now - 3 * day), (MID, now - 2 * day)],
+                      106: []}
         self.deleted, self.exit = [], "OK"
 
     def __call__(self, req):
@@ -69,6 +72,25 @@ def test_cleanup_keeps_two_newest_and_manual(db, pve):
     assert {n for n, _ in pve.snaps[105]} == {"vor-umbau", MID, NEW}
     assert run.snapshot_deleted_at and gone.snapshot_deleted_at
     assert snapshots.cleanup(db) == []
+
+
+@pytest.mark.parametrize("days,left", [(7, set()), (0, {MID, NEW})])
+def test_cleanup_by_age_removes_even_the_last(db, pve, monkeypatch, days, left):
+    monkeypatch.setattr(settings, "snapshot_keep_days", days)
+    s = _sys(db)
+    db.add(PatchRun(system_id=s.id, trigger="manuell", status="warnung", snapshot_name=NEW, snapshot_vmid=105))
+    db.commit()
+    pve.snaps[105] = [(n, t - 10 * 86400) for n, t in pve.snaps[105]]
+    snapshots.cleanup(db)
+    assert {n for n, _ in pve.snaps[105]} == left | {"vor-umbau"}
+
+
+def test_cleanup_age_applies_below_count(db, pve):
+    _sys(db)
+    now = int(time.time())
+    pve.snaps[105] = [(OLD, now - 7 * 86400 - 60), (NEW, now - 7 * 86400 + 600)]
+    assert snapshots.cleanup(db) == [OLD]
+    assert "älter als 7 Tage" in db.query(AuditEvent).filter_by(action="snapshot.delete").one().details
 
 
 def test_cleanup_skips_vm_with_running_patch(db, pve):

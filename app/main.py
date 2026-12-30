@@ -1187,7 +1187,8 @@ def snapshot_list(request: Request, system: int | None = None, user: CurrentUser
     runs = {(vmid, name): rid for rid, vmid, name in db.execute(
         select(PatchRun.id, PatchRun.snapshot_vmid, PatchRun.snapshot_name).where(PatchRun.snapshot_name != ""))}
     return render(request, "snapshots.html", user, entries=entries, error=error, only=only, pending=pending,
-                  failed=failed, pending_state=_pending_state(pending), runs=runs, keep=settings.snapshot_keep_count)
+                  failed=failed, pending_state=_pending_state(pending), runs=runs, keep=settings.snapshot_keep_count,
+                  keep_days=settings.snapshot_keep_days)
 
 
 @app.get("/live/snapshots")
