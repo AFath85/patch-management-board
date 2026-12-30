@@ -37,6 +37,9 @@ Läuft als Docker-Compose-Stack in einer AlmaLinux-10-VM auf Proxmox und ist nur
   Wartungsfenster. Optional Proxmox-Snapshot vorher (wird nach 7 Tagen gelöscht, höchstens zwei pro VM), Neustart je nach Einstellung,
   Prüfung auf neu ausgefallene Dienste, Nachscan, Ergebnis-Mail, Protokoll mit SHA-256-Prüfsumme unter *Patchläufe*.
   Ankündigungs-Mails an betroffene Nutzer vor dem Fenster.
+- **Ansible-Konfiguration:** Owner sehen und ändern unter *Ansible* das Playbook und die Einstellungen der Patchläufe.
+  Prüfung vor dem Speichern, Versionen mit Vergleich und Wiederherstellung, Audit-Eintrag. Automatische Läufe nutzen ein
+  geändertes Playbook erst nach einem erfolgreichen, von Hand gestarteten Lauf.
 - **Snapshots:** Übersicht aller Proxmox-Snapshots der eingetragenen VMs, einzeln löschbar (Owner, mit Audit-Eintrag).
 - **Live-Stand:** Das Dashboard zeigt unter *Aktuelle Vorgänge*, was gerade läuft oder wartet. Die Patchlauf-Seite zeigt
   aktuellen Schritt, Fortschritt pro VM beim Suspendieren und das mitlaufende Protokoll.
@@ -111,6 +114,7 @@ Lokal ohne Entra ID: `AUTH_MODE=dev` in `.env` zeigt eine Test-Anmeldung mit Rol
 | `app/crypto.py` | Verschlüsselung der Zugangsdaten |
 | `app/guacamole.py` | Token für Guacamole |
 | `app/scanner/` | SSH-Scan, CVE-Zuordnung, Anreicherung, Scan-Ablauf |
+| `app/patching/` | Patchläufe, Ansible-Konfiguration und ihre Prüfung, Proxmox-Snapshots |
 | `app/worker.py` | Zeitplan und Auftragswarteschlange |
 | `app/mailer.py` | Tagesbericht und KEV-Sofortmeldung |
 | `migrations/` | Alembic-Migrationen (inkl. Audit-Trigger) |

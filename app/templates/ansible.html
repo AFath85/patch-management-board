@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, code, difftable %}
+{% block title %}Ansible{% endblock %}
+{% block content %}
+{% set base_id = cur.id if cur else 0 %}
+<div class="head">
+  <h1>Ansible-Konfiguration</h1>
+  <a class="btn primary" href="/ansible/playbook">Playbook bearbeiten</a>
+</div>
+<p class="muted">Diese Konfiguration gilt für alle Patchläufe auf allen Systemen. Nur Owner können sie sehen und ändern. Jede Änderung wird als neue Version gespeichert und steht im Audit-Log.</p>
+{% if not proven %}
+<div class="flash warn"><strong>Version {{ cur.id }} ist noch nicht erprobt.</strong> Von Hand gestartete Patchläufe nutzen das neue Playbook sofort. Automatische Läufe nutzen weiter {{ 'Version %d'|format(auto.version.id) if auto.version and auto.version.playbook else 'das ausgelieferte Playbook' }}, bis ein von Hand gestarteter Lauf mit dem neuen erfolgreich war. Am besten zuerst ein einzelnes, unkritisches System unter <a href="/systems">Systeme</a> patchen.</div>
+{% endif %}
+{% if outdated %}
+<div class="flash warn">Ein Portal-Update hat das ausgelieferte Playbook geändert. Dein eigenes Playbook gilt weiter und enthält diese Änderungen noch nicht. Die Unterschiede stehen unten unter „Abweichungen vom ausgelieferten Playbook“.</div>
+{% endif %}
+<section class="card">
+  <h2>Aktueller Stand</h2>
+  <dl class="kv">
+    <dt>Playbook</dt><dd>{{ 'eigenes' if own else 'mit dem Portal ausgeliefert' }}{% if cur %} · Version {{ cur.id }} vom {{ cur.created_at|dt }}, {{ cur.created_by }}{% endif %}</dd>
+    <dt>Automatische Läufe</dt><dd>{% if not conf.patch_enabled or not conf.patch_auto_enabled %}abgeschaltet{% elif auto.version and auto.version.playbook %}Playbook aus Version {{ auto.version.id }}{% else %}ausgeliefertes Playbook{% endif %}</dd>
+    <dt>Konto auf den Systemen</dt><dd class="mono">{{ conf.patch_ssh_user }}</dd>
+    <dt>Python auf den Systemen</dt><dd class="mono">{{ conf.patch_python_interpreter }}</dd>
+  </dl>
+  <p class="muted small">Konto, Python-Pfad und das Ein- und Ausschalten des Patchens stehen weiter in der <span class="mono">.env</span> auf der Portal-VM.</p>
+</section>
+<section class="card" id="einstellungen">
+  <h2>Einstellungen der Patchläufe</h2>
+  {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" action="/ansible/settings" class="form">
+    {{ csrf_field(csrf) }}
+    <input type="hidden" name="base_id" value="{{ base_id }}">
+    <div class="grid2">
+    {% for f in fields %}
+      <label>{{ f.label }}{% if f.unit %} ({{ f.unit }}){% endif %}
+        <input name="{{ f.key }}" value="{{ values[f.key] }}" {% if f.is_text %}class="mono" maxlength="500"{% else %}inputmode="numeric"{% endif %}>
+        <span class="muted small hint">{{ f.help }} Standard: <span class="mono">{{ defaults[f.key] }}</span>. Leer lassen für den Standard.</span>
+      </label>
+    {% endfor %}
+    </div>
+    <label>Was wurde geändert und warum?<input name="comment" value="{{ comment }}" maxlength="500" required></label>
+    <button class="btn primary">Einstellungen speichern</button>
+  </form>
+</section>
+<section class="card">
+  <div class="head"><h2>Playbook</h2><a class="btn" href="/ansible/playbook">Bearbeiten</a></div>
+  {{ code(playbook) }}
+  {% if own %}
+  <details>
+    <summary>Abweichungen vom ausgelieferten Playbook</summary>
+    {% if diff %}{{ difftable(diff) }}{% else %}<p class="muted">Keine.</p>{% endif %}
+  </details>
+  <details>
+    <summary>Ausgeliefertes Playbook wiederherstellen …</summary>
+    <form method="post" action="/ansible/restore" class="form">
+      {{ csrf_field(csrf) }}
+      <input type="hidden" name="version_id" value="0"><input type="hidden" name="base_id" value="{{ base_id }}">
+      <label class="check"><input type="checkbox" name="confirm" required> Das eigene Playbook ersetzen. Es bleibt unter „Versionen“ erhalten, die Einstellungen bleiben unverändert.</label>
+      <button class="btn">Wiederherstellen</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+<section class="card">
+  <h2>Versionen</h2>
+  {% if versions %}
+  <table class="tbl">
+    <thead><tr><th>Version</th><th>Gespeichert</th><th>Von</th><th>Änderung</th><th>Playbook</th></tr></thead>
+    <tbody>
+    {% for v in versions %}
+      <tr>
+        <td class="nowrap"><a href="/ansible/versions/{{ v.id }}">Version {{ v.id }}</a>{% if loop.first %} <span class="badge">aktuell</span>{% endif %}</td>
+        <td class="nowrap">{{ v.created_at|dt }}</td><td>{{ v.created_by }}</td><td>{{ v.comment }}</td>
+        <td>{% if v.playbook %}eigenes, {{ 'erprobt' if v.id in proven_ids else 'nicht erprobt' }}{% else %}ausgeliefertes{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">Noch nichts geändert. Es gilt die ausgelieferte Konfiguration.</p>{% endif %}
+</section>
+{% endblock %}

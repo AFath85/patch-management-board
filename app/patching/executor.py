@@ -55,8 +55,9 @@ def pinned_known_hosts(address: str, port: int, expected_fp: str, fetch=None) ->
 
 
 def run_playbook(address: str, port: int, known_hosts: str, extravars: dict, timeout: int | None = None,
-                 on_event=None) -> ExecResult:
-    """on_event(ereignis, zeile) wird für jedes Ansible-Ereignis aufgerufen, zum Beispiel für die Live-Anzeige."""
+                 on_event=None, playbook: str | None = None) -> ExecResult:
+    """on_event(ereignis, zeile) wird für jedes Ansible-Ereignis aufgerufen, zum Beispiel für die Live-Anzeige.
+    playbook ist der Inhalt des Playbooks, ohne Angabe gilt das ausgelieferte."""
     import ansible_runner  # erst hier laden: schwergewichtig und nur im Worker nötig
 
     key_path = settings.patch_ssh_key_path
@@ -67,6 +68,10 @@ def run_playbook(address: str, port: int, known_hosts: str, extravars: dict, tim
     try:
         kh = Path(work) / "known_hosts"
         kh.write_text(known_hosts)
+        pb = PLAYBOOK
+        if playbook is not None:
+            pb = Path(work) / "patch.yml"
+            pb.write_text(playbook, encoding="utf-8")
         ssh_args = (f"-o UserKnownHostsFile={kh} -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes "
                     "-o ControlMaster=no -o ServerAliveInterval=30")
         inventory = {"all": {"hosts": {"ziel": {
@@ -91,7 +96,7 @@ def run_playbook(address: str, port: int, known_hosts: str, extravars: dict, tim
             return True
 
         r = ansible_runner.run(
-            private_data_dir=work, playbook=str(PLAYBOOK), inventory=inventory, extravars=extravars,
+            private_data_dir=work, playbook=str(pb), inventory=inventory, extravars=extravars,
             quiet=True, timeout=timeout or settings.patch_timeout_seconds,
             envvars={"ANSIBLE_HOST_KEY_CHECKING": "True", "ANSIBLE_NOCOLOR": "1", "ANSIBLE_RETRY_FILES_ENABLED": "0",
                      "ANSIBLE_STDOUT_CALLBACK": "default", "ANSIBLE_SHOW_CUSTOM_STATS": "1",

@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import audit
+from . import ansible_routes, audit
 from .auth import (ROLE_LABEL, ROLE_LEVEL, CurrentUser, LoginRequired, client_ip, csrf_token, msal_app,
                    require_admin, require_owner, require_reader, require_reader_passive, verify_csrf)
 from .config import settings
@@ -1247,3 +1247,8 @@ def patch_run_cancel(run_id: int, request: Request, user: CurrentUser = Depends(
     audit.log_event(db, "patch.cancel", system=run.system, details={"lauf": run.id}, **actor_kwargs(user, request))
     flash(request, f"Patchlauf {run.id} abgebrochen.")
     return redirect(f"/patch-runs/{run.id}")
+
+
+# ---------------- Ansible-Konfiguration ----------------
+
+app.include_router(ansible_routes.build_router(render, flash, redirect, actor_kwargs))

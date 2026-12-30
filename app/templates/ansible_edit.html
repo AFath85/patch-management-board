@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, difftable %}
+{% block title %}Playbook bearbeiten{% endblock %}
+{% block content %}
+<div class="head"><h1>Playbook bearbeiten</h1><a class="btn" href="/ansible">Zurück</a></div>
+<p class="muted">Das Playbook läuft mit vollen Rechten auf jedem System, das gepatcht wird. Vor dem Speichern werden Aufbau, Ausdrücke und Ansible-Syntax geprüft. Ob die Schritte inhaltlich richtig sind, zeigt erst ein Patchlauf auf einem unkritischen System.</p>
+{% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
+{% if result %}
+  {% if result.errors %}
+  <div class="flash error" role="alert"><strong>Nicht gespeichert.</strong> Die Prüfung hat Fehler gefunden:
+    <ul class="problems">{% for p in result.errors %}<li>{% if p.line %}<button type="button" class="link" data-goto="{{ p.line }}">Zeile {{ p.line }}</button>: {% endif %}<span class="pre">{{ p.text }}</span></li>{% endfor %}</ul>
+  </div>
+  {% elif not error %}<div class="flash" role="status">Prüfung bestanden. Noch nicht gespeichert.</div>{% endif %}
+  {% if result.warnings %}
+  <div class="flash warn"><strong>Hinweise</strong> (Speichern ist trotzdem möglich):
+    <ul class="problems">{% for p in result.warnings %}<li>{{ p.text }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+{% endif %}
+<form method="post" action="/ansible/playbook" class="form" id="playbook-form">
+  {{ csrf_field(csrf) }}
+  <input type="hidden" name="base_id" value="{{ base_id }}">
+  <section class="card">
+    <div class="flash warn" id="draft" hidden>In diesem Tab gibt es einen nicht gespeicherten Entwurf. <button type="button" class="link">Entwurf laden</button></div>
+    <label for="playbook">Playbook (YAML)</label>
+    <textarea id="playbook" name="playbook" class="mono editor" rows="32" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off">
+{{ text }}</textarea>
+    <p class="muted small" id="cursor"></p>
+    <details>
+      <summary>Was ist erlaubt?</summary>
+      <ul>
+        <li><span class="mono">hosts</span> bleibt <span class="mono">ziel</span>. Das Portal setzt dort das jeweilige System ein.</li>
+        <li>Schritte laufen nur auf dem Zielsystem. Gesperrt sind deshalb <span class="mono">delegate_to</span>, <span class="mono">local_action</span>, <span class="mono">connection</span>, eigene <span class="mono">ansible_*</span>-Variablen, <span class="mono">lookup</span>, <span class="mono">template</span>, <span class="mono">script</span>, <span class="mono">fetch</span>, Rollen und Includes.</li>
+        <li><span class="mono">copy</span> geht mit <span class="mono">content</span> oder mit <span class="mono">remote_src: true</span>.</li>
+        <li>Schritte mit <span class="mono">pp_vm_password</span> brauchen <span class="mono">no_log: true</span>.</li>
+        <li>Keine Passwörter ins Playbook schreiben, alle Versionen bleiben lesbar gespeichert.</li>
+      </ul>
+    </details>
+  </section>
+  {% if diff is not none %}
+  <section class="card">
+    <h2>Änderungen gegenüber dem aktuellen Stand</h2>
+    {% if diff %}{{ difftable(diff) }}{% else %}<p class="muted">Keine Änderungen.</p>{% endif %}
+  </section>
+  {% endif %}
+  <section class="card">
+    <label>Was wurde geändert und warum?<input name="comment" value="{{ comment }}" maxlength="500"></label>
+    {% if outdated %}<label class="check"><input type="checkbox" name="rebased" {{ 'checked' if rebased }}> Die Neuerungen des ausgelieferten Playbooks habe ich übernommen oder brauche ich nicht. Hinweis ausblenden.</label>{% endif %}
+    <div class="actions">
+      <button class="btn" name="action" value="check">Prüfen und Änderungen anzeigen</button>
+      <button class="btn primary" name="action" value="save">Prüfen und speichern</button>
+    </div>
+  </section>
+</form>
+<script src="/static/playbook_editor.js" defer></script>
+{% endblock %}
